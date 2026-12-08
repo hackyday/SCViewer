@@ -399,11 +399,12 @@
   .ep-head h3 { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.4px; color: #E4E4E7; margin: 0; }
   .season-select {
     background: var(--surface); border: 1px solid rgba(255,255,255,.15); border-radius: 12px;
-    padding: 9px 14px; font-size: 12px; font-weight: 700; color: #fff; outline: none; font-family: inherit;
-    -webkit-appearance: none; appearance: none;
+    padding: 11px 36px 11px 14px; font-size: 13px; font-weight: 700; color: #fff; outline: none; font-family: inherit;
+    -webkit-appearance: none; appearance: none; min-height: 40px; min-width: 120px;
     background-image: linear-gradient(45deg, transparent 50%, #A1A1AA 50%), linear-gradient(135deg, #A1A1AA 50%, transparent 50%);
     background-position: calc(100% - 18px) 55%, calc(100% - 13px) 55%;
-    background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; padding-right: 32px;
+    background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+    position: relative; z-index: 2; touch-action: manipulation;
   }
   .ep-row {
     display: block; width: 100%; text-align: left; background: rgba(255,255,255,.04);
@@ -776,7 +777,16 @@
         const v = it[k]; const c = cur[k];
         const vEmpty = v == null || v === '' || (Array.isArray(v) && v.length === 0);
         const cEmpty = c == null || c === '' || (Array.isArray(c) && c.length === 0);
+        // seasons: 0 dal list endpoint non deve bloccare il valore reale dal detail
+        if (k === 'seasons') {
+          const vn = Number(v) || 0;
+          const cn = Number(c) || 0;
+          if (vn > cn) cur[k] = vn;
+          continue;
+        }
         if (!vEmpty && cEmpty) cur[k] = v;
+        else if (!vEmpty && k === 'type' && c === 'movie' && v === 'tv') cur[k] = v;
+        else if (!vEmpty && (k === 'durationLabel' || k === 'maturity' || k === 'year') && cEmpty) cur[k] = v;
       }
       if (it.top10Rank) cur.top10Rank = it.top10Rank;
       if (Array.isArray(it.episodes) && it.episodes.length > 0) cur.episodes = it.episodes;
@@ -883,8 +893,12 @@
     if (state.detail && state.detail.req === req) {
       state.detail.item = state.catalog[item.id] || item;
       state.detail.loading = false;
-      state.detail.season = item.currentSeason || 1;
+      state.detail.season = item.currentSeason || state.detail.season || 1;
       state.detail.episodes = Array.isArray(item.episodes) ? item.episodes.slice() : [];
+      // Assicura che seasons sul detail item sia il max conosciuto
+      if (Number(item.seasons) > 0) {
+        state.detail.item.seasons = Math.max(Number(state.detail.item.seasons) || 0, Number(item.seasons));
+      }
       renderDetailContent();
     }
   }
@@ -1684,7 +1698,16 @@
         (it.genres || []).some(g => state.catalog[x].genres.includes(g)))
       .slice(0, 6);
 
-    const seasonsCount = Math.max(it.seasons || 0, (state.detail.episodes || []).length > 0 ? 1 : 0);
+    // seasonsCount: prioritizza il campo seasons del detail (ora correttamente
+    // aggiornato da upsertCatalog), poi parse da durationLabel/badges, poi
+    // almeno la stagione corrente. Così su Tulsa King (4 stagioni) il select
+    // compare anche se il list endpoint aveva messo seasons:0.
+    let seasonsCount = Math.max(Number(it.seasons) || 0, Number(state.detail.season) || 1);
+    if (it.type === 'tv' && seasonsCount < 2) {
+      const label = ((it.durationLabel || '') + ' ' + badgeList.join(' ')).toLowerCase();
+      const m = label.match(/(\d+)\s*stagion/);
+      if (m) seasonsCount = Math.max(seasonsCount, parseInt(m[1], 10) || 0);
+    }
     const epSection = it.type === 'tv' && (state.detail.episodes || []).length > 0 ? `
       <hr class="detail-divider" />
       <div class="ep-head">

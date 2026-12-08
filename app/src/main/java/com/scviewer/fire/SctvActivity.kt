@@ -297,18 +297,18 @@ class SctvActivity : AppCompatActivity() {
                 true
             }
         }
-        // Listener eventi sessione → apertura/chiusura del telecomando (C1.6).
+        // Listener eventi sessione → chiusura telecomando (C1.6).
+        // IMPORTANTE: NON aprire RemoteActivity al solo "started"/"resumed".
+        // La schermata telecomando deve comparire SOLO quando l'utente
+        // seleziona un titolo e fa castPlay (vedi ramo play → CAST sotto).
+        // Altrimenti, collegando il Chromecast senza aver scelto nulla,
+        // si vede "Nessuna riproduzione in corso" a vuoto.
         cast.sessionUiListener = { event ->
             runOnUiThread {
                 when (event) {
                     "started", "resumed" -> {
-                        // Non coprire il player locale se fosse in primo piano.
-                        if (!localPlayerOpen) {
-                            startActivity(
-                                Intent(this, com.scviewer.fire.cast.RemoteActivity::class.java)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        }
+                        // Sessione attiva ma senza media: non aprire il remote.
+                        // Il remote si apre solo dopo castPlay riuscito.
                     }
                     "ended" -> {
                         // Il telecomando si chiude da sé (listener proprio).
