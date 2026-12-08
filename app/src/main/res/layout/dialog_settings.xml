@@ -5,18 +5,23 @@
 
     <ScrollView
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="match_parent"
         android:layout_gravity="center"
         android:fillViewport="true"
-        android:scrollbars="none">
+        android:scrollbars="vertical"
+        android:clipToPadding="false"
+        android:paddingTop="24dp"
+        android:paddingBottom="24dp">
 
         <LinearLayout
-            android:layout_width="580dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="center_horizontal"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
             android:background="@drawable/bg_sctv_card"
             android:orientation="vertical"
-            android:padding="28dp">
+            android:padding="20dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -40,9 +45,6 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Interfaccia primaria: SCtv nativa o sito classico. Il cambio
-                 di modalità salva SOLO con Salva e (se cambia) fa da trigger
-                 al routing via onSaved(modeChanged). -->
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -81,8 +83,6 @@
                     android:textColor="@color/sctv_text_secondary" />
             </LinearLayout>
 
-            <!-- Qualità massima: ha senso in ENTRAMBE le modalità (il cap
-                 vive in HlsRewriter usato dal player del sito e dal nativo). -->
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -111,8 +111,6 @@
                 android:progressTint="@color/sctv_accent"
                 android:thumbTint="@color/sctv_accent" />
 
-            <!-- Sezione puntatore (velocità + nav sito): ha senso SOLO in
-                 modalità sito — in SCtv non esiste cursore né pagina web. -->
             <LinearLayout
                 android:id="@+id/settingsPointerSection"
                 android:layout_width="match_parent"
@@ -183,7 +181,6 @@
                     android:textSize="13sp" />
             </LinearLayout>
 
-            <!-- Sezione UA alternativo: rilevante solo per il sito. -->
             <LinearLayout
                 android:id="@+id/settingsUaSection"
                 android:layout_width="match_parent"
@@ -226,9 +223,6 @@
                     android:textSize="13sp" />
             </LinearLayout>
 
-            <!-- Cast Chromecast (C1): App ID del receiver CUSTOM. Vuoto =
-                 Default Media Receiver (percorso 1). Solo phone mode usa il
-                 cast: su Fire TV questa voce resta inerte. -->
             <LinearLayout
                 android:id="@+id/settingsCastSection"
                 android:layout_width="match_parent"
@@ -267,9 +261,6 @@
                     android:textColor="@color/sctv_text_muted"
                     android:textSize="13sp" />
 
-                <!-- DEBUG ONLY: cast finto (RemoteMediaClient stub locale)
-                     per provare il telecomando senza Chromecast. Nascosto nei
-                     build release. -->
                 <Button
                     android:id="@+id/settingsCastFakeToggle"
                     android:layout_width="wrap_content"
