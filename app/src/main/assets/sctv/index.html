@@ -525,6 +525,10 @@
         const cur = CATALOG[idx];
         if (fieldsOverride) {
           Object.assign(cur, fieldsOverride);
+          // seasons: preferisci sempre il conteggio più alto
+          if (fieldsOverride.seasons != null) {
+            cur.seasons = Math.max(Number(cur.seasons) || 0, Number(fieldsOverride.seasons) || 0);
+          }
           return cur;
         }
         if (metaScore(item) > metaScore(cur)) {
@@ -532,9 +536,20 @@
           if (cur.top10Rank !== undefined && item.top10Rank === undefined) {
             item.top10Rank = cur.top10Rank;
           }
+          // seasons: 0 dal list non deve cancellare un valore più alto già noto
+          // (stesso problema del phone: list seasons:0 bloccava il detail).
+          const prevSeasons = Number(cur.seasons) || 0;
+          const nextSeasons = Number(item.seasons) || 0;
           CATALOG[idx] = item;
-        } else if (!cur.synopsis && item.synopsis) {
-          cur.synopsis = item.synopsis;
+          CATALOG[idx].seasons = Math.max(prevSeasons, nextSeasons);
+        } else {
+          if (!cur.synopsis && item.synopsis) {
+            cur.synopsis = item.synopsis;
+          }
+          // Anche se metaScore non vince, aggiorna seasons se il nuovo è maggiore
+          const vn = Number(item.seasons) || 0;
+          const cn = Number(cur.seasons) || 0;
+          if (vn > cn) cur.seasons = vn;
         }
         return CATALOG[idx];
       }
@@ -2519,7 +2534,13 @@
 
       // Fix TV #4: filtro stagione sul campo ep.season (il selettore <select>
       // è stato sostituito da coppie di bottoni ◀/▶ navigabili col D-pad).
-      const seasonTotal = item.seasons || 1;
+      // seasons: max tra campo seasons, stagione corrente, e stagione max negli episodi
+      // (evita frecce ◀/▶ bloccate a 1 quando il list aveva seasons:0).
+      let seasonTotal = Math.max(Number(item.seasons) || 0, Number(state.detailSelectedSeason) || 1);
+      for (const ep of (item.episodes || [])) {
+        seasonTotal = Math.max(seasonTotal, Number(ep.season) || 1);
+      }
+      if (seasonTotal < 1) seasonTotal = 1;
       const eps = (item.episodes || []).filter(ep => (ep.season || 1) === state.detailSelectedSeason);
 
       const episodesSection = item.type === 'tv' && ((item.episodes || []).length > 0 || item.seasons > 0) ? `
@@ -2661,7 +2682,11 @@
     function changeDetailSeason(n) {
       const item = getTitleById(state.detailModalTitleId);
       if (!item) return;
-      const max = (item && item.seasons) || 1;
+      let max = Math.max(Number(item && item.seasons) || 0, Number(state.detailSelectedSeason) || 1);
+      for (const ep of ((item && item.episodes) || [])) {
+        max = Math.max(max, Number(ep.season) || 1);
+      }
+      if (max < 1) max = 1;
       const next = Math.min(max, Math.max(1, parseInt(n, 10) || 1));
       if (next === state.detailSelectedSeason) return;
       AudioEngine.playTick();
