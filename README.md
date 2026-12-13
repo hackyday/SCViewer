@@ -1,355 +1,283 @@
-# SC Viewer — Fire TV app for streamingcommunity
+# SC Viewer — Fire TV / Android TV / phone client for StreamingCommunity
 
-Native Android (Kotlin) app for Fire TV Stick. Wraps the streamingcommunity web
-catalogue in a WebView with:
+Native Android (Kotlin) app, **v1.9.0**. Two interfaces in one package:
 
-- **Desktop Chrome UA spoof** — Fire TV reports itself as a Windows 11 Chrome
-  browser so the site serves the full catalogue + the standard web player
-  (it would otherwise detect the `AFT...` UA and gate the UI).
-- **SEMPRE 1080p** (v1.3.0) — the master playlist of the vixcloud player is
-  intercepted at network level and rewritten: the `h=1` parameter unlocks the
-  FHD rendition on the CDN and only the best variant <= 1080p is left in the
-  manifest, so the player can never drop to 720p/480p (see below for the
-  measured proof).
-- **Link salvati a prova di cambio dominio** (v1.3.0) — cronologia, preferiti
-  e "Riprendi" salvano il solo PATH dell'URL e lo rimontano sul dominio
-  corrente a ogni apertura (`SiteUrl`); i dati delle versioni precedenti
-  vengono migrati automaticamente alla prima lettura.
-- **Network ad block** — a hosts-style list (~70 ad networks + popunder
-  domains) is enforced via `WebViewClient.shouldInterceptRequest`, so ad
-  requests are dropped at the network layer with a canned 403 response.
-- **Anti-redirect / anti-popunder** — `window.open` is neutralised, every
-  link is forced to `target=_self`, `beforeunload` hijacks are stripped, and
-  cross-origin navigations are blocked.
-- **VibraVid-style domain sync** — at startup and every 30 minutes
-  (via WorkManager) the app pulls `domains_s.json` from
-  `raw.githubusercontent.com/AstraeLabs/Domains/main/domains_s.json`, caches
-  it locally as `domains.json`, and uses the cached copy as fallback if
-  GitHub is unreachable. The hardcoded fallback is
-  `https://streamingcommunityz.build/`.
-- **Virtual mouse cursor** — the D-pad moves a floating pointer over the
-  page; OK dispatches a real tap at the pointer position, so *everything* on
-  the site is clickable (cards, video controls, cookie banners, search
-  boxes) without relying on fragile DOM focus. Speed ramps up while a
-  direction is held and the base speed is adjustable (1–10) in
-  **Menu → Impostazioni**. Pushing against the top/bottom edge of the
-  screen scrolls the page.
-- **Fire TV remote conveniences**:
-  - **Long-press OK** → opens the favourites overlay.
-  - **Menu button** → opens the bottom bar (Home / Favorites / History /
-    Reload / Back / Impostazioni).
-  - **Skip intro** — when the injected JS detects a `<video>` with
-    `currentTime < 30s`, a "Salta intro" button appears bottom-right;
-    press OK to skip to 30s.
-  - **Watch history** — last 20 visited pages, deduped, accessible via
-    the Menu bar.
-- **Netflix-dark theme** (`#0F0F0F` / `#E50914`).
+| Mode | Default | What you see |
+|------|---------|--------------|
+| **SCtv** | Yes | Custom Netflix-style UI (local HTML/CSS/JS) fed by real catalogue data from the site. Native player with D-pad controls. |
+| **Site** | Optional | Classic WebView of streamingcommunity with desktop Chrome UA, virtual mouse cursor, ad-block, and HLS quality forcing. |
 
-## Project layout
+Switch anytime in **Impostazioni → Modalità interfaccia**. The launcher (`LauncherRouterActivity`) opens the chosen mode with no flash.
+
+The app does **not** host or re-encode video. Playback uses the site’s own vixcloud player (direct embed in SCtv, or the full watch page in Site mode). All catalogue data is scraped from the public Inertia SSR pages the site already serves to browsers.
+
+---
+
+## Highlights (v1.9.0)
+
+### SCtv interface (default)
+- Full-screen local UI (`assets/sctv/`) — home rails, Series / Movies / New, search, categories/genres, title detail with seasons & episodes.
+- Data from `SctvRepository` + `SiteCatalog`: fetches the same HTML pages a desktop browser would, extracts the Inertia `data-page` JSON, no private API.
+- **Profiles** — multiple watch profiles (My List + Continue Watching scoped per profile; legacy data lands in the default profile).
+- **RAM tiering** — `low` / `mid` / `high` quality of UI effects and rail length based on device RAM (1 GB sticks stay lean).
+- **Player V2 (direct embed)** — SCtv resolves the one-shot vixcloud embed URL (≈10 s token, `nogui=1`) via OkHttp and opens `PlayerActivity` with that URL as the main frame. No intermediate watch-page flash.
+- Native player chrome: Back, title/episode, scrubber, ±10 s, play/pause, mute, audio language (IT/EN), Skip Intro, Next Episode card with countdown. Full D-pad focus ring; media keys (Play/Pause, Rewind, Fast-forward) for seek and **scrub mode** (hold REW/FFWD → preview target, OK confirms, BACK cancels).
+- Auto next episode chain: end of episode → result back to SCtv → fresh embed resolve for the next one.
+
+### Site mode (classic WebView)
+- Desktop Chrome UA so the site serves the full catalogue and standard player.
+- Virtual mouse cursor (D-pad), long-press OK → Favorites, Menu bar, Skip Intro / Skip finale, auto next episode chip.
+- Touch menu on phones/tablets (☰): Cast, Home, Favorites, History, Resume, Settings.
+
+### Shared infrastructure
+- **Domain sync** (VibraVid-style): startup + every 30 min via WorkManager from `AstraeLabs/Domains` (`domains_s.json`); local cache + hardcoded fallback.
+- **Saved links survive domain changes**: history, favorites and resume store path-only URLs (`SiteUrl`); rebuilt on the current domain.
+- **Always ≤1080p** (`HlsRewriter`): master playlist re-fetched with `h=1`, rewritten to keep only the best variant ≤ configured cap (Auto 1080p / 720p / 480p).
+- Network **ad-block** (hosts list + runtime learning + periodic GitHub sync).
+- Anti-popunder / anti-redirect in Site mode.
+- **Auto-update**: checks GitHub releases every 12 h, shows a chip, downloads and launches the system installer (proposal persisted so Cancel doesn’t hide it for 12 h).
+- Posters in Favorites / History / Continue Watching (Coil + disk cache).
+- Crash breadcrumb written to `filesDir/last_crash.txt` for phone-side diagnosis.
+
+### Chromecast (phone mode only)
+- Enabled only when the device has a touchscreen and **no** Leanback profile **and** Google Play services are present (`DeviceProfile` + `GoogleApiAvailability`). Fire TV / leanback boxes never instantiate cast code.
+- Media route button in SCtv; optional custom receiver App ID in settings (empty = Google Default Media Receiver).
+- `RemoteActivity` — portrait remote control while casting; session survives BACK.
+- Debug-only “fake cast” for testing the remote without hardware.
+
+---
+
+## Architecture overview
+
+```
+LauncherRouterActivity          ← MAIN / LEANBACK_LAUNCHER (Theme.NoDisplay)
+        │
+        ├─ SettingsStore.isSctvMode() == true  →  SctvActivity
+        │         │
+        │         ├─ WebView loads file:///android_asset/sctv/index.html
+        │         ├─ AndroidJs bridge (SctvBridge)  JS → native
+        │         ├─ push via window.__sctvReceive(ev)  native → JS
+        │         ├─ SctvRepository / SiteCatalog     catalogue, search, detail
+        │         ├─ onPlay → resolve embed → PlayerActivity (direct)
+        │         └─ (phone) SctvCastController + RemoteActivity
+        │
+        └─ SettingsStore UI_MODE_SITE           →  MainActivity
+                  │
+                  ├─ WebView of live domain (desktop UA)
+                  ├─ CursorController, overlays, page_inject.js, video_agent.js
+                  └─ can open PlayerActivity in legacy (watch-page) mode
+
+PlayerActivity
+  • DIRECT (embedUrl extra)  — Player V2, player_bridge.js at document start
+  • LEGACY (url only)        — two-stage home→watch, JsInterface queue
+
+Shared data layer
+  DomainRepository · FavoritesStore · HistoryStore · ProgressStore
+  SettingsStore · PosterCache · SiteUrl · AdBlocker · HlsRewriter
+  DomainRefreshWorker · UpdateManager
+```
+
+### Project layout (current)
 
 ```
 SCViewer/
-├── settings.gradle.kts          # Gradle settings
-├── build.gradle.kts             # Root build (AGP 8.5.2, Kotlin 1.9.24)
-├── gradle.properties
-├── gradle/wrapper/
-│   └── gradle-wrapper.properties
-├── gradlew / gradlew.bat
-├── bootstrap-gradle.sh          # One-time wrapper jar bootstrap
-└── app/
-    ├── build.gradle.kts
-    ├── proguard-rules.pro
-    └── src/main/
-        ├── AndroidManifest.xml
-        ├── assets/
-        │   ├── domains.json             # Hardcoded fallback domain
-        │   ├── adblock_hosts.txt        # Default ad-block list
-        │   └── page_inject.js           # Cosmetic hide + anti-popunder + skip-intro JS
-        ├── java/com/scviewer/fire/
-        │   ├── App.kt                   # Application, schedules domain-refresh worker
-        │   ├── MainActivity.kt          # Activity, WebView setup, D-pad / Menu key handling
-        │   ├── data/
-        │   │   ├── DomainConfig.kt      # @Serializable domain model
-        │   │   ├── DomainRepository.kt  # Single source of truth for current domain
-        │   │   ├── FavoritesStore.kt    # SharedPreferences-backed favorites
-        │   │   ├── HistoryStore.kt      # SharedPreferences-backed history (cap 20)
-        │   │   └── SettingsStore.kt     # Persisted settings (cursor speed 1–10)
-        │   ├── network/
-        │   │   ├── AdBlocker.kt         # Hosts-based network blocker
-        │   │   ├── DomainFetcher.kt     # Pulls domains_s.json from AstraeLabs/Domains
-        │   │   └── PageInjector.kt      # Loads page_inject.js, runs via evaluateJavascript
-        │   ├── web/
-        │   │   ├── SCWebViewClient.kt   # UA spoof, ad block, anti-redirect, page listener
-        │   │   ├── SCWebChromeClient.kt  # Fullscreen video support
-        │   │   └── JsInterface.kt       # @JavascriptInterface bridge for skip-intro / runtime ad learning
-        │   ├── ui/
-        │   │   ├── CursorController.kt   # Virtual mouse cursor (D-pad, accel, edge-scroll)
-        │   │   ├── OverlayDialog.kt      # Favorites / history dialog
-        │   │   ├── OverlayListAdapter.kt
-        │   │   ├── SettingsDialog.kt     # Impostazioni (cursor speed)
-        │   │   └── SkipIntroController.kt
-        │   └── work/
-        │       ├── DomainRefreshWorker.kt   # 30-min periodic domain sync
-        │       └── DomainRefreshScheduler.kt
-        └── res/
-            ├── drawable/                # Banner, cursor_pointer, launcher vector
-            ├── layout/                  # activity_main, dialog_settings, overlay_list, item_list
-            └── values/                  # colors, strings, themes, dimens
+├── README.md
+├── TUTORIAL.md                 # Sideload with Downloader (code 5157886)
+├── PROMPT_INSTALLAZIONE.md     # AI prompt for guided install on any TV
+├── settings.gradle.kts
+├── build.gradle.kts            # AGP 8.5.2, Kotlin 1.9.x
+├── app/
+│   ├── build.gradle.kts        # versionName 1.9.0, minSdk 24, targetSdk 34
+│   └── src/main/
+│       ├── AndroidManifest.xml
+│       ├── assets/
+│       │   ├── domains.json            # Hardcoded fallback domain
+│       │   ├── adblock_hosts.txt
+│       │   ├── page_inject.js          # Site mode: cosmetic + anti-popunder
+│       │   ├── video_agent.js          # Site mode: video events in every frame
+│       │   ├── player_bridge.js        # Player V2: JW bridge (document-start)
+│       │   ├── early_hide.js
+│       │   ├── receiver/               # Custom Cast receiver assets
+│       │   └── sctv/                   # SCtv UI (index.html, sctv.css, fonts)
+│       ├── java/com/scviewer/fire/
+│       │   ├── App.kt
+│       │   ├── LauncherRouterActivity.kt
+│       │   ├── MainActivity.kt         # Site mode
+│       │   ├── SctvActivity.kt         # SCtv mode
+│       │   ├── PlayerActivity.kt       # Native player chrome + embed
+│       │   ├── bridge/
+│       │   │   ├── SctvBridge.kt       # JS → native contract
+│       │   │   └── SctvRepository.kt   # Catalogue payloads for SCtv
+│       │   ├── cast/
+│       │   │   ├── CastOptionsProvider.kt
+│       │   │   ├── DeviceProfile.kt
+│       │   │   ├── RemoteActivity.kt
+│       │   │   ├── SctvCastController.kt
+│       │   │   └── StreamResolver.kt
+│       │   ├── data/
+│       │   │   ├── DomainConfig.kt · DomainRepository.kt
+│       │   │   ├── FavoritesStore.kt · HistoryStore.kt · ProgressStore.kt
+│       │   │   ├── SettingsStore.kt · SiteUrl.kt · SiteCatalog.kt
+│       │   │   ├── PosterCache.kt · WatchData.kt
+│       │   ├── network/
+│       │   │   ├── AdBlocker.kt · DomainFetcher.kt · HlsRewriter.kt
+│       │   ├── ui/
+│       │   │   ├── CursorController.kt · OverlayDialog.kt · SettingsDialog.kt
+│       │   │   ├── SkipIntroController.kt · TvSidebarController.kt
+│       │   ├── web/
+│       │   │   ├── JsInterface.kt · PageInjector.kt
+│       │   │   ├── SCWebViewClient.kt · SCWebChromeClient.kt
+│       │   └── work/
+│       │       ├── DomainRefreshScheduler.kt · DomainRefreshWorker.kt
+│       │       └── UpdateManager.kt
+│       └── res/
 ```
+
+---
+
+## How the pieces work
+
+### Domain sync
+1. Startup: load `domains.json` from internal storage, else bundled asset.
+2. Launch + `onResume` refresh via OkHttp (main then master branch of AstraeLabs/Domains).
+3. WorkManager every 30 minutes.
+4. On failure: keep cache; toast “uso cache locale”. Failed domains are marked; SCtv can promote a working mirror.
+
+### “Sempre ≤1080p” (HlsRewriter)
+`WebViewClient.shouldInterceptRequest` catches master playlists (`/playlist/…`). Re-fetch with `h=1`, keep only the best variant ≤ the user cap (Settings → Qualità massima: Auto 1080p / 720p / 480p). Media playlists and segments pass through. On any error the interceptor returns `null` (original behaviour).
+
+### Path-only saved links (SiteUrl)
+History, favorites and resume store relative paths. `SiteUrl.resolve()` rebuilds on the **current** domain. Legacy absolute URLs are migrated on read. Dedup is by path, so a domain switch does not create duplicates.
+
+### SCtv data path
+- `SiteCatalog.fetchProps` / `fetchEnvelope` / `fetchSeasonPartial` — desktop UA, parse Inertia `data-page` (and partial season reloads with `X-Inertia-*` headers).
+- `SctvRepository` builds boot / tab / detail / search / categories / genre / My List / Continue Watching JSON for the local UI.
+- Profiles: `setActiveProfile` from JS scopes My List and progress; `p-default` maps to the legacy default bucket.
+
+### Player V2 (direct)
+1. JS calls `AndroidJs.play(titleId, season, episode)`.
+2. SCtv resolves episode id from detail cache, GETs the watch/wrapper page, extracts `https://vixcloud…` embed, appends `nogui=1`.
+3. `PlayerActivity` loads that embed as main frame with correct Referer; `player_bridge.js` (document-start) talks to JW Player.
+4. Progress, skip intro, next-episode card, resume seek, history and progress stores are driven from bridge events. Next episode returns `RESULT_OK` so SCtv resolves a **fresh** embed.
+
+### Cast (phone only)
+`DeviceProfile.isPhone` + Play services. Cast framework + MediaRouter; optional custom receiver App ID. Session UI opens `RemoteActivity`. No cast code path on Fire TV.
+
+### Auto-update
+`UpdateManager`: persisted “available tag” shows the chip every launch until installed; network check gated to 12 h. Download to cache, ZIP magic check, system installer via FileProvider.
+
+---
+
+## Remote / input map
+
+### SCtv + Player (Fire TV / leanback)
+| Key | Action |
+|-----|--------|
+| D-pad | Move focus in SCtv UI / player chrome |
+| OK | Activate focused control |
+| BACK | SCtv: JS back stack or exit; Player: leave player |
+| Play/Pause | Toggle playback (direct player) |
+| Rewind / Fast-forward | Seek ±10 s; **hold** = scrub mode (preview, OK commit, BACK cancel) |
+| Menu | Native settings / site switch where exposed by UI |
+
+### Site mode
+| Key | Action |
+|-----|--------|
+| D-pad | Move virtual cursor (speed 1–10 in Settings); edge = scroll |
+| OK short | Click at cursor |
+| OK long | Favorites overlay |
+| Menu | Bottom bar: Home / Favorites / History / Resume / Reload / Back / Settings |
+| Play/Pause | Pause/resume video (via video agent in player iframe) |
+| BACK | WebView history or close overlay |
+
+### Phone / tablet
+Floating ☰ menu: Cast (if available), Home, Preferiti, Cronologia, Riprendi, Impostazioni. Touch navigation; Cast button in SCtv when GMS is present.
+
+---
 
 ## Build
 
 ### Prerequisites
+- **JDK 21** (toolchain pinned; Debian Trixie: `openjdk-21-jdk-headless`)
+- Android SDK platform 34 + build-tools 34.0.0
+- Optional: Android Studio Iguana+
 
-- JDK 17 or 21 (required by AGP 8.5.2). On Debian Trixie: `sudo apt install openjdk-21-jdk-headless`
-- Android SDK with platform 34 + build-tools 34.0.0
-- (Optional but recommended) Android Studio Iguana or newer
-
-> **Note on Debian Trixie:** the `openjdk-17-jdk-headless` package was removed
-> from Trixie. Use `openjdk-21-jdk-headless` instead — it ships `jlink` at
-> `/usr/lib/jvm/java-21-openjdk-amd64/bin/jlink`, which AGP needs to construct
-> the Android JDK image. The project's `app/build.gradle.kts` pins the JVM
-> toolchain to 21 accordingly.
-
-### Build the APK from the command line
+### APK from CLI
 
 ```bash
 cd SCViewer
 
-# 1) If gradle/wrapper/gradle-wrapper.jar is missing (it's a binary file and
-#    can't be checked in via text), bootstrap the wrapper once:
+# One-time if gradle-wrapper.jar is missing
 ./bootstrap-gradle.sh
 
-# 2) Build the debug APK
 ./gradlew assembleDebug
+# → app/build/outputs/apk/debug/app-debug.apk
 
-# Output: app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleRelease
+# → app/build/outputs/apk/release/app-release.apk
+# (minified, resource-shrunk, signed with the debug keystore for easy sideload)
 ```
 
-For a release APK signed with the debug keystore (handy for sideloading on
-a Fire TV Stick without re-enabling developer mode each time):
+`versionCode` / `versionName` live in `app/build.gradle.kts` (currently **20 / 1.9.0**).
+
+---
+
+## Install
+
+### Guided install (any TV)
+Use the AI prompt in **[PROMPT_INSTALLAZIONE.md](PROMPT_INSTALLAZIONE.md)** — paste it into ChatGPT / Gemini / etc.; it asks for your TV model and produces a tailored guide (and suggests a Stick/dongle if the TV cannot run Android APKs).
+
+### Fire TV Stick without a computer
+See **[TUTORIAL.md](TUTORIAL.md)**. Short code in Downloader: **`5157886`** → latest `app-release.apk` from GitHub Releases.
+
+### ADB
 
 ```bash
-./gradlew assembleRelease
-# Output: app/build/outputs/apk/release/app-release.apk
+# Developer Options → ADB Debugging ON, Install unknown apps ON
+adb connect <fire-tv-ip>:5555
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-The release build is minified + resource-shrunk with the rules in
-`app/proguard-rules.pro` (preserves the JS interface + serialization
-serializers).
+App appears on the home row as **SC Viewer** (Leanback launcher).
 
-## Installazione guidata con la tua AI
+### Requirements
+- Android 7.0+ (minSdk 24)
+- Fire TV Stick (any generation), Chromecast with Google TV, Android TV / Google TV boxes and TVs, Android phones/tablets
+- **Not** supported: Tizen, webOS, Roku, Vidaa (no Android APK)
 
-> Non sai se SC Viewer funziona sul tuo smart TV? C'è un prompt pronto
-> per qualsiasi assistente AI (ChatGPT, Gemini, Copilot…):
-> **[PROMPT_INSTALLAZIONE.md](PROMPT_INSTALLAZIONE.md)**
-> ([apri il testo grezzo](https://raw.githubusercontent.com/hackyday/SCViewer/main/PROMPT_INSTALLAZIONE.md)).
+On some TVs (especially older TCL / Android TV), update **Android System WebView** (and if needed WebView Dev / Chrome) from the Play Store to avoid Cloudflare / black-screen issues.
 
-**Come usarlo:**
+---
 
-1. Apri il file del prompt con il link qui sopra.
-2. Copia tutto il contenuto (il testo dopo la riga "RUOLO:").
-3. Incollalo nella chat della tua AI e invia.
-4. L'AI ti chiede marca, modello e sistema operativo del tuo TV, verifica
-   online le specifiche e l'ultima release, e poi ti genera una guida
-   passo-passo personalizzata — oppure ti propone le alternative (Fire TV
-   Stick, dongle Google TV, mirroring dal telefono) se il tuo TV non può
-   installare app Android.
+## Settings (Impostazioni)
 
-Il prompt contiene già tutti i dati dell'app (codice Downloader `5157886`,
-requisiti, percorsi dei menu, comandi, problemi noti) e obbliga l'AI a
-cercare online informazioni aggiornate prima di rispondere.
+- **Modalità interfaccia** — SCtv (default) or Sito
+- **Velocità cursore** (1–10) — Site mode virtual mouse
+- **Qualità massima video** — Auto (1080p) / 720p / 480p (HlsRewriter)
+- **Navigazione sito** — pointer vs spatial D-pad (Site mode)
+- **UA alternativo** — Android Chrome UA instead of desktop (anti-Cloudflare fingerprint)
+- **Lingua audio SCtv** — `it` / `en` (vixcloud `lang` parameter)
+- **Cast App ID** (phone) — custom receiver; empty = Default Media Receiver
+- Debug-only: fake cast session
 
-## Sideload on a Fire TV Stick
-
-> **No computer?** See [TUTORIAL.md](TUTORIAL.md) — install directly on the
-> Fire TV with the Downloader app and the short code `5157886`
-> (guide in Italian / guida in italiano).
-
-1. **Enable ADB debugging on the Fire TV:**
-   Settings → My Fire TV → Developer Options → ADB Debugging = ON,
-   Install Unknown Apps = ON for "Docs" (or any file manager).
-
-2. **Connect from your computer** (same Wi-Fi):
-   ```bash
-   adb connect <fire-tv-ip>:5555
-   ```
-
-3. **Install the APK:**
-   ```bash
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
-   ```
-
-4. **Launch:** The app shows up on the Fire TV home row as
-   "**SC Viewer**" with the red play-chevron icon.
+---
 
 ## Updating the ad-block list
 
-The list is at `app/src/main/assets/adblock_hosts.txt`. Standard hosts
-syntax — one entry per line, IP optional, `#` for comments:
+Edit `app/src/main/assets/adblock_hosts.txt` (hosts syntax). On first launch it is copied to internal storage; runtime-learned hosts are appended and kept. The 30‑minute worker also merges an upstream list from the repo. Rebuild to ship a new default list.
 
-```
-0.0.0.0 doubleclick.net
-*.googlesyndication.com
-# comment
-```
+---
 
-On first launch the asset is copied to internal storage; from then on the
-app always reads from disk, so runtime-learned hosts (the JS interface can
-report additional ad hosts it observes) are appended and persist across
-sessions.
+## Releases & updates
 
-To ship an updated list, edit the asset, rebuild, and reinstall.
+- Releases: https://github.com/hackyday/SCViewer/releases  
+- In-app: chip “Aggiorna” when a newer tag is available; download + system installer.  
+- Sideload over the previous install keeps favorites, history, progress and settings.
 
-## How "sempre 1080p" works (v1.3.0)
-
-The vixcloud player gates the FHD rendition behind the `h=1` query parameter
-on the master playlist request. Without it the CDN manifest only offers
-480p/720p and the player's "Default" quality stays at 720p.
-
-`network/HlsRewriter.kt` hooks `WebViewClient.shouldInterceptRequest`:
-
-1. Master playlist requests (`/playlist/…?token=…&expires=…`) are re-fetched
-   server-side with `h=1` appended (same token — it is not signed against the
-   query string).
-2. The manifest is rewritten keeping ONLY the best variant <= 1080p
-   (exactly `RESOLUTION=1920x1080` when present, otherwise the highest
-   available — a 720p-only title keeps playing 720p; a 4K manifest is capped
-   to 1080p for 1 GB sticks).
-3. The rewritten manifest (audio/subtitle tracks preserved) is served to the
-   player with permissive CORS headers. With a single variant left, the
-   player must play it: no more silent downgrades.
-4. Media playlists and segments are NEVER touched (they pass through
-   untouched), AES-128 keys included. On ANY error the interceptor returns
-   `null` and the WebView loads the original URL — worst case is the old
-   behaviour, playback can never be broken by the rewrite.
-
-### Measured proof (real stream, Fight Club via the same player)
-
-- Master playlist WITH `h=1` offers: `854x480` (1.2 Mbps), `1280x720`
-  (2.15 Mbps), **`1920x1080` (4.5 Mbps)**.
-- Segment of the `rendition=1080p` variant, decrypted (AES-128) and probed
-  with ffprobe: `codec_name=h264, width=1920, height=1080, avg_frame_rate=24/1`.
-- The rewritten manifest keeps exactly one `#EXT-X-STREAM-INF` (1920x1080)
-  and all 8 `#EXT-X-MEDIA` audio/subtitle tracks.
-
-## How saved links survive domain changes (v1.3.0)
-
-`data/SiteUrl.kt` — history entries, favourites and "Riprendi" records now
-store the URL **relative** (path + query, e.g. `/it/watch/123?e=5`) instead of
-the absolute URL. When an entry is opened, `SiteUrl.resolve()` rebuilds it on
-the CURRENT domain from `DomainRepository`; legacy absolute URLs stored by
-older versions are transparently migrated on first read (history/favourites)
-or resolved on the fly (progress records). De-duplication also works by path,
-so re-visiting a title after a domain switch bubbles up the existing entry
-instead of adding a duplicate.
-
-## How the desktop UA spoof works
-
-The relevant line is in `MainActivity.configureWebView()`:
-
-```kotlin
-userAgentString = SCWebViewClient.DESKTOP_UA
-// DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ... Chrome/124.0.0.0 Safari/537.36"
-```
-
-This is set before the first `loadUrl()` call, so the very first request the
-Fire TV makes to streamingcommunity carries the desktop Chrome UA. The site
-sees a Windows 11 Chrome visitor, serves the full catalogue, and serves the
-standard web player (which works perfectly in Android WebView).
-
-Some sites also fingerprint in-app browsers via the `X-Requested-With`
-header that WebView injects automatically (it equals the package name).
-Stripping that header requires either disabling it via
-`WebSettings.setSaveFormData(false)` + reflection (Android N+), or by
-implementing a custom `WebViewClient.shouldInterceptRequest` and re-issuing
-the request via OkHttp. The current build relies on the UA spoof alone,
-which is sufficient for streamingcommunity today; if the site adds
-`X-Requested-With` fingerprinting in the future, swap in OkHttp-based
-request rewriting in `SCWebViewClient.shouldInterceptRequest`.
-
-## How the VibraVid-style domain sync works
-
-1. **Startup (`DomainRepository.init`):** try to load `domains.json` from
-   `context.filesDir`. If missing, fall back to the bundled asset. The app
-   always has a domain to load — never shows a blank screen.
-2. **Launch refresh (`MainActivity.refreshAndLoad`):** the same fetch runs
-   once at app launch, mirroring `VibraVid/utils/_startup_prefetch.py`.
-3. **Periodic refresh (`DomainRefreshWorker`):** WorkManager runs the
-   fetch every 30 minutes (the minimum WorkManager interval is 15 minutes;
-   30 matches the VibraVid default and keeps wakeups cheap on the stick).
-4. **Failure mode:** if `raw.githubusercontent.com` is unreachable, the
-   cached `domains.json` is used. The user sees a brief toast:
-   "Aggiornamento dominio fallito, uso cache locale".
-5. **Refresh on resume:** `MainActivity.onResume` also triggers a refresh,
-   so the app picks up a new domain quickly if the user has been away for
-   a while.
-
-The fetch is done via OkHttp with 4s connect / 8s read timeouts, and
-tries the `main` branch first, falling back to `master` if the upstream
-branch name ever changes.
-
-## Fire TV remote control map
-
-| Key | Action |
-|---|---|
-| D-pad ↑ ↓ ← → | Move the **virtual mouse cursor**; it accelerates while held |
-| D-pad held at top/bottom edge | Scroll the page up/down |
-| **Phones/tablets** (touch) | Floating ☰ button opens the touch menu: **Trasmetti** (Chromecast), Home, Preferiti, Cronologia, Riprendi, Impostazioni |
-| OK (short press) | **Click** at the cursor position (real tap dispatched to the WebView) |
-| OK (long press) | Open the **Favorites** overlay |
-| Menu button | Toggle the bottom **menu bar** (Home / Favorites / History / Riprendi / Reload / Back / Impostazioni) |
-| Play/Pause | Toggle **play/pause** of the film being watched (works inside the player iframe via the video agent bridge) |
-| Impostazioni | Adjust the **cursor speed** (1–10) with a D-pad-friendly seek bar |
-| Back | Go back in WebView history; close overlay/menu if open |
-| Rewind / Fast-forward | Scroll the page (if the remote has these keys) |
-| Skip intro button (bottom-right) | Visible only when a video is in the intro window; press to jump to 30s |
-| **Riprendi** (menu) | **Continue watching** — per-show playback position (and season/episode for series); while browsing a title page a "Riprendi da…" chip offers to jump straight back |
-
-While a film is actually playing (a long, large video detected by the video
-agent injected in every frame), the cursor **auto-hides** ~4 s after the last
-D-pad press; any D-pad key brings it back (first OK only reveals it, so it
-never clicks blindly).
-
-## Features
-
-### Prossimo episodio automatico (serie)
-Quando un episodio è negli ultimi 90 secondi e la pagina dichiara un
-episodio successivo, un chip con countdown (10 s) appare in basso a destra:
-si naviga da solo al termine del countdown, si anticipa col tap sul chip e
-si annulla col ✕. L'episodio terminato viene segnato come visto ("Riprendi"
-non lo ripropone).
-
-### Salta intro (fix) / Salta finale
-Il rilevamento skip-intro ora vive nel video agent (dentro l'iframe del
-player — il vecchio codice guardava solo il main frame e non ha mai visto
-il video). Per i film, negli ultimi 2 minuti compare "Salta finale" che
-salta ai crediti.
-
-### Copertine negli elenchi
-Preferiti, Cronologia e Riprendi mostrano il poster del titolo (catturato
-dalla pagina al momento della visita e salvato nei dati).
-
-### Controllo aggiornamenti
-Ogni 12 ore l'app verifica l'ultima release GitHub e mostra un chip
-"Aggiorna" che apre la pagina di download.
-
-### Qualità massima selezionabile
-Impostazioni → Qualità massima video: Auto (1080p) / 720p / 480p — applicata
-al forzatore HLS subito dopo il salvataggio.
-
-### Blocklist annunci sincronizzata
-Il worker dei 30 minuti aggiorna anche `adblock_hosts.txt` dalla repo
-(unione con gli host appresi a runtime: nulla si perde).
+---
 
 ## License & disclaimer
 
-This is a personal-use client. The app does not host, transmit, or store any
-audiovisual content — it loads the streamingcommunity website exactly as a
-desktop Chrome browser would. All playback happens inside the on-device
-WebView, with the site's own player. The ad-block list is a curated subset
-of well-known ad networks; nothing in this app circumvents paywalls, DRM,
-or any other access control.
+Personal-use client. The app does not host, transmit, or store audiovisual content; it loads the public StreamingCommunity website (or its public page data) as a desktop browser would. Playback uses the site’s own player inside the on-device WebView. The ad-block list is a curated subset of known ad networks. Nothing in this app circumvents paywalls, DRM, or other access controls.
 
-The author has no affiliation with streamingcommunity, AstraeLabs, or
-VibraVid.
+The author has no affiliation with StreamingCommunity, AstraeLabs, or VibraVid.
