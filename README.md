@@ -1,5 +1,7 @@
 # SC Viewer — Fire TV / Android TV / phone client for StreamingCommunity
 
+**Official website:** [https://sites.google.com/view/scviewer/](https://sites.google.com/view/scviewer/)
+
 Native Android (Kotlin) app, **v1.9.0**. Two interfaces in one package:
 
 | Mode | Default | What you see |
@@ -268,11 +270,12 @@ Edit `app/src/main/assets/adblock_hosts.txt` (hosts syntax). On first launch it 
 
 ---
 
-## Releases & updates
+## Links
 
-- Releases: https://github.com/hackyday/SCViewer/releases  
-- In-app: chip “Aggiorna” when a newer tag is available; download + system installer.  
-- Sideload over the previous install keeps favorites, history, progress and settings.
+- **Official website:** [https://sites.google.com/view/scviewer/](https://sites.google.com/view/scviewer/)
+- **Releases:** https://github.com/hackyday/SCViewer/releases
+- **In-app update:** chip “Aggiorna” when a newer tag is available; download + system installer
+- Sideload over the previous install keeps favorites, history, progress and settings
 
 ---
 
