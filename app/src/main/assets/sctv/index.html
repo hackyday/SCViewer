@@ -367,6 +367,8 @@
       thumbUp: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2h0a3.13 3.13 0 0 1 3 3.88Z"/></svg>`,
       thumbDown: `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22h0a3.13 3.13 0 0 1-3-3.88Z"/></svg>`,
       heart: `<svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`,
+      download: `<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 21h14"/></svg>`,
+      trash: `<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>`,
     };
 
     /**
@@ -650,6 +652,7 @@
               syncAudioIcons();
             }
             if (state.currentProfile) renderCurrentView();
+            requestDownloads();
             break;
           }
 
@@ -818,6 +821,11 @@
 
           case 'domainChanged': {
             showToast('Catalogo aggiornato: ' + (d.host || 'nuovo dominio'));
+            break;
+          }
+
+          case 'downloads': {
+            handleDownloads(d);
             break;
           }
 
@@ -1000,6 +1008,9 @@
       reminders: [],
       watchProgress: {},
       rows: {},
+      downloads: [],
+      downloadsLoaded: false,
+      downloadsSig: '',
 
       heroTitleId: null,
       heroMuted: true,
@@ -1073,6 +1084,7 @@
       { id: 'new', label: 'New & Popular', icon: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>` },
       { id: 'mylist', label: 'My List', icon: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>` },
       { id: 'categories', label: 'Categories', icon: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>` },
+      { id: 'downloads', label: 'Download', icon: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 21h14"/></svg>` },
       { id: 'settings', label: 'Settings', icon: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>` },
     ];
 
@@ -1537,7 +1549,8 @@
       // push myListChanged nativi — toggle incluso): NESSUN loadTab, niente
       // rete; gli item minimi per i preferiti fuori CATALOG arrivano già coi
       // push (applyMyListItems) e le card vengono risolte in renderMyListView.
-      if (tabId === 'search' || tabId === 'categories' || tabId === 'mylist') {
+      if (tabId === 'search' || tabId === 'categories' || tabId === 'mylist' || tabId === 'downloads') {
+        if (tabId === 'downloads' && !state.downloadsLoaded) requestDownloads();
         if (tabId === 'categories' &&
             !Array.isArray(state.categoriesGenres) &&
             !state.categoriesLoading &&
@@ -2412,6 +2425,145 @@
       showToast(online ? 'Device is online' : 'Device is offline');
     }
 
+    /* ================= DOWNLOAD OFFLINE (TV) ================= */
+    function requestDownloads() {
+      if (Native && typeof Native.loadDownloads === 'function') {
+        Native.loadDownloads(nextReq());
+      }
+    }
+
+    function fmtBytes(n) {
+      const v = Number(n) || 0;
+      if (v <= 0) return '';
+      const mb = v / (1024 * 1024);
+      return mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
+    }
+
+    function startDownload(tid, season, episode, episodeId, title, episodeTitle, poster, type) {
+      AudioEngine.playSelect();
+      if (!Native || typeof Native.download !== 'function') {
+        showToast('Bridge nativo non attivo');
+        return;
+      }
+      Native.download(Number(tid) || 0, Number(season) || 1, Number(episode) || 1,
+        Number(episodeId) || 0, String(title || ''), String(episodeTitle || ''),
+        String(poster || ''), String(type || 'movie'), nextReq());
+      showToast('Download avviato');
+    }
+
+    function downloadFromEl(el) {
+      const tid = Number(el.dataset.tid) || 0;
+      const season = Number(el.dataset.season) || 1;
+      const ep = Number(el.dataset.ep) || 1;
+      const eid = Number(el.dataset.eid) || 0;
+      const item = (CATALOG || []).find(x => numericTitleId(x) === tid) ||
+        getTitleById(state.detailModalTitleId);
+      let epTitle = '';
+      if (item && Array.isArray(item.episodes)) {
+        const found = item.episodes.find(x =>
+          (Number(x.ep) || 1) === ep && (Number(x.season) || season) === season);
+        if (found && found.title) epTitle = found.title;
+      }
+      startDownload(tid, season, ep, eid,
+        item ? (item.title || '') : '', epTitle,
+        item ? (item.posterUrl || '') : '',
+        item ? (item.type || 'movie') : 'movie');
+    }
+
+    function playDownload(id) {
+      AudioEngine.playSelect();
+      Native.playDownload(String(id), nextReq());
+    }
+    function cancelDownload(id) {
+      AudioEngine.playSelect();
+      Native.cancelDownload(String(id), nextReq());
+    }
+    function deleteDownload(id) {
+      AudioEngine.playSelect();
+      Native.deleteDownload(String(id), nextReq());
+      showToast('Download eliminato');
+    }
+
+    function handleDownloads(d) {
+      const items = Array.isArray(d && d.items) ? d.items : [];
+      state.downloads = items;
+      state.downloadsLoaded = true;
+      const sig = items.map(x => x.id + ':' + x.status).join('|');
+      if (state.activeTab === 'downloads') {
+        if (sig !== state.downloadsSig) {
+          state.downloadsSig = sig;
+          renderCurrentView(false);
+          const firstInView = focusableList.find(el => el.closest('#view-container'));
+          if (firstInView && (!currentFocusedEl || !focusableList.includes(currentFocusedEl))) {
+            setTVFocus(firstInView);
+          }
+        } else {
+          items.forEach(updateDownloadProgress);
+        }
+      } else {
+        state.downloadsSig = sig;
+      }
+    }
+
+    function downloadStatusText(e) {
+      const pct = Math.max(0, Math.min(100, Number(e.progress) || 0));
+      switch (e.status) {
+        case 'completed': return 'Pronto offline' + (fmtBytes(e.totalBytes || e.downloadedBytes) ? ' · ' + fmtBytes(e.totalBytes || e.downloadedBytes) : '');
+        case 'failed': return 'Errore' + (e.error ? ': ' + e.error : '');
+        case 'canceled': return 'Annullato';
+        case 'downloading': return 'Scaricando ' + pct + '%' + (e.segmentsTotal ? ' · ' + e.segmentsDone + '/' + e.segmentsTotal : '');
+        default: return 'In coda';
+      }
+    }
+
+    function updateDownloadProgress(e) {
+      const row = document.getElementById('dl-' + e.id);
+      if (!row) return;
+      const bar = row.querySelector('[data-dl-bar]');
+      if (bar) bar.style.width = Math.max(0, Math.min(100, Number(e.progress) || 0)) + '%';
+      const sub = row.querySelector('[data-dl-status]');
+      if (sub) sub.textContent = downloadStatusText(e);
+    }
+
+    function renderDownloadsView() {
+      const items = state.downloads || [];
+      const head = `
+        <div class="mb-8">
+          <h1 class="font-display text-4xl sm:text-5xl tracking-wide">Download</h1>
+          <p class="text-sm text-zinc-400 mt-2">Film ed episodi salvati per la visione offline</p>
+        </div>`;
+      if (!items.length) {
+        return head + `
+          <div class="bg-[#18181B] border border-white/10 rounded-2xl p-10 text-center">
+            <div class="w-14 h-14 mx-auto rounded-2xl bg-white/[0.06] text-[#E50914] flex items-center justify-center mb-4">${ICONS.download}</div>
+            <h2 class="text-lg font-bold mb-2">Nessun download</h2>
+            <p class="text-sm text-zinc-400 max-w-lg mx-auto">Apri un film o un episodio e premi Scarica. I file restano sul dispositivo e si guardano anche senza rete.</p>
+          </div>`;
+      }
+      return head + `<div class="space-y-3">${items.map(renderDownloadRow).join('')}</div>`;
+    }
+
+    function renderDownloadRow(e) {
+      const pct = Math.max(0, Math.min(100, Number(e.progress) || 0));
+      const active = e.status === 'downloading' || e.status === 'queued';
+      const tag = e.type === 'tv' ? ('S' + (e.season || 1) + 'E' + (e.episode || 1)) : 'Film';
+      const actions = e.status === 'completed'
+        ? `<button onclick="playDownload('${e.id}')" class="tv-focusable bg-white text-black font-extrabold px-5 py-2.5 rounded-xl text-sm flex items-center gap-2 hover:bg-zinc-200 transition">${ICONS.download}<span>Guarda</span></button>
+           <button onclick="deleteDownload('${e.id}')" class="tv-focusable px-4 py-2.5 rounded-xl bg-white/[0.1] border border-white/20 text-sm font-bold flex items-center gap-2 hover:bg-white/20 transition">${ICONS.trash}<span>Elimina</span></button>`
+        : active
+          ? `<button onclick="cancelDownload('${e.id}')" class="tv-focusable px-4 py-2.5 rounded-xl bg-white/[0.1] border border-white/20 text-sm font-bold hover:bg-white/20 transition">Annulla</button>`
+          : `<button onclick="deleteDownload('${e.id}')" class="tv-focusable px-4 py-2.5 rounded-xl bg-white/[0.1] border border-white/20 text-sm font-bold flex items-center gap-2 hover:bg-white/20 transition">${ICONS.trash}<span>Elimina</span></button>`;
+      return `<div id="dl-${e.id}" class="flex items-center gap-4 p-4 rounded-2xl bg-white/[0.04] border border-white/10">
+        ${e.posterUrl ? `<img src="${e.posterUrl}" alt="" loading="lazy" class="w-16 aspect-[2/3] object-cover rounded-lg bg-black shrink-0" />` : '<div class="w-16 aspect-[2/3] bg-[#151518] rounded-lg shrink-0"></div>'}
+        <div class="flex-1 min-w-0">
+          <div class="font-bold text-base truncate">${e.title || ''}</div>
+          <div class="text-xs text-zinc-400 mt-1" data-dl-status>${tag}${e.episodeTitle ? ' · ' + e.episodeTitle : ''}<br>${downloadStatusText(e)}</div>
+          <div class="h-1 bg-white/15 rounded-full mt-2 overflow-hidden"><i data-dl-bar class="block h-full bg-[#E50914]" style="width:${pct}%"></i></div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">${actions}</div>
+      </div>`;
+    }
+
     function renderCurrentView(focusFirst = true) {
       const container = document.getElementById('view-container');
       // Fix TV #12: finché il boot non è arrivato, spinner — mai il flash
@@ -2441,6 +2593,9 @@
           break;
         case 'search':
           container.innerHTML = renderSearchView();
+          break;
+        case 'downloads':
+          container.innerHTML = renderDownloadsView();
           break;
         case 'settings':
           container.innerHTML = renderSettingsView();
@@ -2618,6 +2773,11 @@
                     </div>
                     <p class="text-xs text-zinc-400 line-clamp-2">${ep.desc || ''}</p>
                   </div>
+                  <button onclick="event.stopPropagation(); downloadFromEl(this)"
+                    data-tid="${numericTitleId(item)}" data-season="${ep.season || 1}"
+                    data-ep="${ep.ep}" data-eid="${ep.id || 0}"
+                    class="tv-focusable shrink-0 w-10 h-10 rounded-full bg-white/[0.1] border border-white/20 flex items-center justify-center hover:bg-[#E50914] transition"
+                    title="Scarica">${ICONS.download}</button>
                 </div>
               `).join('')}
             </div>
@@ -2643,6 +2803,11 @@
                 <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
                 <span>${item.comingSoon ? 'Play Teaser' : 'Play'}</span>
               </button>
+
+              ${item.type === 'tv' ? '' : `<button onclick="downloadFromEl(this)" data-tid="${numericTitleId(item)}" data-season="1" data-ep="1" data-eid="0"
+                class="tv-focusable px-5 py-3 rounded-xl bg-white/[0.12] hover:bg-white/[0.2] border border-white/20 font-bold text-sm flex items-center gap-2 transition" title="Scarica">
+                ${ICONS.download}<span>Scarica</span>
+              </button>`}
 
               <button onclick="toggleMyList('${item.id}')"
                 class="tv-focusable px-5 py-3 rounded-xl bg-white/[0.12] hover:bg-white/[0.2] border border-white/20 font-bold text-sm flex items-center gap-2 transition">

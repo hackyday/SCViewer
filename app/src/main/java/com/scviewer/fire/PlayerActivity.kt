@@ -305,6 +305,13 @@ class PlayerActivity : Activity() {
 
         web = findViewById(R.id.playerWeb)
         blackout = findViewById(R.id.playerBlackout)
+        // Se l'app viene riaperta dritta sul player (task ripristinato dopo
+        // una morte del processo), riprende la coda download senza passare
+        // da SctvActivity.
+        com.scviewer.fire.download.DownloadManager.init(applicationContext)
+        if (com.scviewer.fire.download.DownloadManager.snapshot().any { it.isActive }) {
+            com.scviewer.fire.download.DownloadService.start(this)
+        }
         topBar = findViewById(R.id.playerTopBar)
         bottomBar = findViewById(R.id.playerBottomBar)
         backBtn = findViewById(R.id.playerBack)

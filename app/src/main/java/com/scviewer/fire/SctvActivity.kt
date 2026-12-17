@@ -23,6 +23,11 @@ import com.scviewer.fire.data.ProgressStore
 import com.scviewer.fire.data.SettingsStore
 import com.scviewer.fire.data.SiteUrl
 import com.scviewer.fire.data.sanitizeProfileId
+import com.scviewer.fire.download.DownloadEntry
+import com.scviewer.fire.download.DownloadManager
+import com.scviewer.fire.download.DownloadService
+import com.scviewer.fire.player.OfflinePlayerActivity
+import com.scviewer.fire.cast.StreamResolver
 import androidx.appcompat.app.AppCompatActivity
 import com.scviewer.fire.network.AdBlocker
 import com.scviewer.fire.network.HlsRewriter
@@ -170,6 +175,9 @@ class SctvActivity : AppCompatActivity() {
         // Refresh periodico del dominio anche per l'interfaccia SCtv.
         DomainRefreshScheduler.schedule(this)
         observeDomainChanges()
+        observeDownloads()
+        // Riprende eventuali download rimasti in coda da una sessione precedente.
+        if (DownloadManager.snapshot().any { it.isActive }) DownloadService.start(this)
         // Cast Chromecast (C1): SOLO phone mode — su Fire TV questa funzione
         // esce subito e NESSUN codice cast viene istanziato.
         setupCastIfAvailable()
@@ -251,7 +259,28 @@ class SctvActivity : AppCompatActivity() {
                         )
                     }
                 }
-            }
+            },
+            onDownload = { titleId, season, episode, episodeId, title, episodeTitle, posterUrl, type, req ->
+                scope.launch {
+                    jsDownload(titleId, season, episode, episodeId, title, episodeTitle, posterUrl, type, req)
+                }
+            },
+            // I push devono girare sul Main (relayReceive/evaluateJavascript):
+            // il bridge arriva dal binder thread della WebView.
+            onLoadDownloads = { req -> scope.launch { pushDownloads(req) } },
+            onCancelDownload = { id, req ->
+                scope.launch {
+                    DownloadManager.cancel(id)
+                    pushDownloads(req)
+                }
+            },
+            onDeleteDownload = { id, req ->
+                scope.launch {
+                    DownloadManager.delete(id)
+                    pushDownloads(req)
+                }
+            },
+            onPlayDownload = { id, req -> scope.launch { jsPlayDownload(id, req) } }
         )
         web.addJavascriptInterface(bridge, "AndroidJs")
         web.webChromeClient = WebChromeClient()
@@ -430,6 +459,150 @@ class SctvActivity : AppCompatActivity() {
                 repo.continueWatchingJson(currentProfileId)
             }
             push("progressChanged", JSONObject().put("continueWatching", cw))
+        }
+    }
+
+    // -- Download offline -------------------------------------------------------
+
+    private suspend fun jsDownload(
+        titleId: Int,
+        season: Int,
+        episode: Int,
+        episodeId: Int,
+        title: String,
+        episodeTitle: String,
+        posterUrl: String,
+        type: String,
+        req: Int
+    ) {
+        if (titleId <= 0) {
+            pushError("Titolo non valido", req)
+            return
+        }
+        val domain = domainRepo.currentDomain()
+        if (domain.isBlank()) {
+            pushError("Nessun dominio catalogo: inseriscilo nelle Impostazioni", req)
+            return
+        }
+        val alreadyCompleted = DownloadManager.find(
+            DownloadEntry.idFor(titleId, season, episode)
+        )?.status == DownloadEntry.STATUS_COMPLETED
+
+        var epId = episodeId
+        var epName = episodeTitle
+        if (type == "tv" && epId <= 0 && episode > 0) {
+            val detail = withRecovery("download($titleId)") { dom ->
+                repo.detailPayload(titleId, dom, currentProfileId)
+            }
+            var eps = detail?.optJSONArray("episodes")
+            epId = episodeIdIn(eps, season, episode)
+            if (epId == 0 && season > 0) {
+                val fetched = withContext(Dispatchers.IO) {
+                    runCatching {
+                        repo.seasonEpisodes(titleId, season, domain, currentProfileId)
+                    }.getOrNull()
+                }?.second
+                if (fetched != null) {
+                    eps = fetched
+                    epId = episodeIdIn(fetched, season, episode)
+                }
+            }
+            if (epName.isBlank() && eps != null) {
+                for (i in 0 until eps.length()) {
+                    val e = eps.optJSONObject(i) ?: continue
+                    if (e.optInt("id") == epId) {
+                        epName = e.optString("title")
+                        break
+                    }
+                }
+            }
+        }
+        if (alreadyCompleted) {
+            pushDownloads(req)
+            return
+        }
+
+        val master = StreamResolver.resolveMasterUrl(
+            context = this,
+            host = findViewById(R.id.sctvCastWebHost),
+            domain = domain,
+            titleId = titleId,
+            episodeId = epId,
+            lang = SettingsStore.getSctvAudioLang(this),
+            forceRefresh = false
+        )
+        if (master.isNullOrBlank()) {
+            pushError("Stream non risolvibile per il download: riprova", req)
+            return
+        }
+        DownloadManager.enqueue(
+            DownloadManager.Request(
+                titleId = titleId,
+                season = if (season <= 0) 1 else season,
+                episode = if (episode <= 0) 1 else episode,
+                episodeId = epId,
+                title = title.ifBlank { "Titolo $titleId" },
+                episodeTitle = epName,
+                posterUrl = posterUrl,
+                type = if (type == "tv") "tv" else "movie",
+                slug = "",
+                masterUrl = master,
+                referer = domain.trimEnd('/') + "/"
+            )
+        )
+        DownloadService.start(this)
+        pushDownloads(req)
+    }
+
+    private fun pushDownloads(req: Int? = null) {
+        val arr = JSONArray()
+        DownloadManager.snapshot().forEach { e ->
+            arr.put(
+                JSONObject()
+                    .put("id", e.id)
+                    .put("titleId", e.titleId)
+                    .put("season", e.season)
+                    .put("episode", e.episode)
+                    .put("episodeId", e.episodeId)
+                    .put("title", e.title)
+                    .put("episodeTitle", e.episodeTitle)
+                    .put("posterUrl", e.posterUrl)
+                    .put("type", e.type)
+                    .put("status", e.status)
+                    .put("progress", e.progress)
+                    .put("segmentsDone", e.segmentsDone)
+                    .put("segmentsTotal", e.segmentsTotal)
+                    .put("downloadedBytes", e.downloadedBytes)
+                    .put("totalBytes", e.totalBytes)
+                    .put("quality", e.quality)
+                    .put("error", e.error)
+                    .put("updatedAt", e.updatedAt)
+            )
+        }
+        push("downloads", JSONObject().put("items", arr), req)
+    }
+
+    private fun jsPlayDownload(id: String, req: Int) {
+        val e = DownloadManager.find(id)
+        if (e == null || !e.isPlayable || DownloadManager.localMaster(id) == null) {
+            pushError("Download non completato: riscarica il titolo", req)
+            return
+        }
+        startActivity(OfflinePlayerActivity.intent(this, id, currentProfileId))
+    }
+
+    /** Push dello stato download alla UI: durante i segmenti al massimo ogni
+     *  700 ms; la pagina aggiorna le righe in place (niente re-render). */
+    private fun observeDownloads() {
+        scope.launch {
+            var last = 0L
+            DownloadManager.state.collect { list ->
+                if (!booted) return@collect
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (list.any { it.isActive } && now - last < 700L) return@collect
+                last = now
+                pushDownloads()
+            }
         }
     }
 

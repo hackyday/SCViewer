@@ -139,5 +139,16 @@
     <string name="domain_user_saved">Dominio manuale salvato</string>
     <string name="domain_user_invalid">Dominio non valido (usa https://…)</string>
     <string name="domain_needs_input">Nessun dominio funziona — inseriscine uno nelle Impostazioni o nella card di errore</string>
+
+    <!-- Download offline -->
+    <string name="download_channel_name">Download</string>
+    <string name="download_channel_desc">Download di film ed episodi per la visione offline</string>
+    <string name="download_notif_title">Download in corso</string>
+    <string name="download_notif_idle">Download completati</string>
+    <string name="download_notif_progress">%1$d%% · segmenti %2$d/%3$d</string>
+    <string name="download_started">Download avviato</string>
+    <string name="download_failed">Download non riuscito: %s</string>
+    <string name="download_offline_missing">File offline non disponibile: riscarica il titolo</string>
+    <string name="download_offline_error">Riproduzione offline non riuscita (%s)</string>
 </resources>
 

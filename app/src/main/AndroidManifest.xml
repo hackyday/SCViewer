@@ -14,6 +14,10 @@
     <!-- Auto-aggiornamento: avvio del package installer di sistema sull'APK
          scaricato (la conferma resta comunque all'utente). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Download offline: foreground service (dataSync) che tiene viva la coda
+         mentre l'app è in background. Il tipo è obbligatorio su target 34. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <uses-feature android:name="android.software.leanback" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -95,6 +99,23 @@
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
             android:theme="@style/Theme.SCViewer" />
+
+        <!-- Player OFFLINE (Media3): riproduce il master HLS locale di un
+             download completato. Stessa rotazione landscape del player live. -->
+        <activity
+            android:name=".player.OfflinePlayerActivity"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+            android:theme="@style/Theme.SCViewer" />
+
+        <!-- Download offline: foreground service dataSync (target 34). Se il
+             sistema non permette il foreground, la coda continua comunque nel
+             processo dell'app. -->
+        <service
+            android:name=".download.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Condivide l'APK scaricato col package installer di sistema. -->
         <provider

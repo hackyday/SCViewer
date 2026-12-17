@@ -421,6 +421,20 @@
   .ep-row .d { font-size: 11px; color: var(--muted); margin-top: 3px; }
   .ep-row .desc { font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 8px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .detail-section-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.4px; color: #E4E4E7; margin: 0 0 12px; }
+  .ep-row .ep-dl { width: 38px; height: 38px; border-radius: 999px; background: rgba(255,255,255,.1); color: #fff; display: flex; align-items: center; justify-content: center; flex: none; }
+  .ep-row .ep-dl:active { background: var(--accent); transform: scale(.92); }
+
+  /* ---------- DOWNLOAD ---------- */
+  .dl-list { padding: 0 16px 18px; }
+  .dl-row { display: flex; gap: 12px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 12px; margin-bottom: 10px; }
+  .dl-row img { width: 74px; aspect-ratio: 2/3; object-fit: cover; border-radius: 9px; background: #111; flex-shrink: 0; }
+  .dl-row .dl-main { flex: 1; min-width: 0; }
+  .dl-row .dl-title { font-size: 13px; font-weight: 700; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dl-row .dl-sub { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+  .dl-row .dl-bar { height: 4px; background: rgba(255,255,255,.12); border-radius: 999px; margin-top: 8px; overflow: hidden; }
+  .dl-row .dl-bar i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .4s; }
+  .dl-row .dl-actions { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+  .dl-row .dl-actions .btn { padding: 8px 12px; font-size: 11px; min-height: 34px; }
 
   /* ---------- SKELETON / SPINNER / EMPTY ---------- */
   .spinner {
@@ -602,6 +616,8 @@
     info: `<svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
     film: `<svg width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>`,
     chevron: `<svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>`,
+    download: `<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 21h14"/></svg>`,
+    trash: `<svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`,
   };
 
   const NAV_ICONS = {
@@ -730,6 +746,9 @@
     domainHost: '',
     bootReceived: false,
     lastError: null,          // ultimo evento error: rirenderizzato entrando nell'app
+    downloads: [],            // [{id,titleId,...,status,progress,...}]
+    downloadsLoaded: false,
+    downloadsSig: '',         // id+status: decide render vs update in place
     detail: null,             // {titleId, item, season, episodes, loading, seasonLoading, req}
   };
 
@@ -823,7 +842,7 @@
     const t = ev.t; const d = ev.d || {}; const req = ev.req || 0;
     try {
       switch (t) {
-        case 'boot': handleBoot(d); break;
+        case 'boot': handleBoot(d); requestDownloads(); break;
         case 'catalog': handleCatalog(d); break;
         case 'titleDetail': handleTitleDetail(d, req); break;
         case 'titleSeason': handleTitleSeason(d, req); break;
@@ -832,6 +851,7 @@
         case 'genreData': handleGenreData(d); break;
         case 'myListChanged': handleMyListChanged(d); break;
         case 'progressChanged': handleProgressChanged(d); break;
+        case 'downloads': handleDownloads(d, req); break;
         case 'error': handleError(d); break;
         case 'domainChanged': handleDomainChanged(d); break;
         default: break;
@@ -1277,10 +1297,140 @@
     if (tabId !== 'home') state.quickFilter = 'all';
     if (tabId === 'new') nat('loadTab', 'new');
     if (tabId === 'categories' && !state.categoriesLoaded) nat('loadCategories', nextReq());
+    if (tabId === 'downloads' && !state.downloadsLoaded) requestDownloads();
     updateTopFilterPills();
     renderBottomNav();
     renderCurrentView();
     scrollToTop();
+  }
+
+  /* ================= DOWNLOAD OFFLINE (telefono) ================= */
+  function requestDownloads() {
+    if (Native && typeof Native.loadDownloads === 'function') {
+      nat('loadDownloads', nextReq());
+    }
+  }
+
+  function fmtBytes(n) {
+    const v = Number(n) || 0;
+    if (v <= 0) return '';
+    const mb = v / (1024 * 1024);
+    return mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
+  }
+
+  function startDownload(tid, season, episode, episodeId, title, episodeTitle, poster, type) {
+    AudioEngine.playSelect();
+    if (!Native || typeof Native.download !== 'function') {
+      showToast('Bridge nativo non attivo');
+      return;
+    }
+    nat('download', Number(tid) || 0, Number(season) || 1, Number(episode) || 1,
+      Number(episodeId) || 0, String(title || ''), String(episodeTitle || ''),
+      String(poster || ''), String(type || 'movie'), nextReq());
+    showToast('Download avviato');
+  }
+
+  /** Scarica l'episodio/titolo collegato al bottone (evita quote nei nomi). */
+  function downloadFromEl(el) {
+    const tid = Number(el.dataset.tid) || 0;
+    const season = Number(el.dataset.season) || 1;
+    const ep = Number(el.dataset.ep) || 1;
+    const eid = Number(el.dataset.eid) || 0;
+    const item = itemByTitleId(tid) || (state.detail && state.detail.item) || {};
+    let epTitle = '';
+    if (state.detail && Array.isArray(state.detail.episodes)) {
+      const found = state.detail.episodes.find(x =>
+        (Number(x.ep) || 1) === ep && (Number(x.season) || season) === season);
+      if (found && found.title) epTitle = found.title;
+    }
+    startDownload(tid, season, ep, eid, item.title || '', epTitle, item.posterUrl || '', item.type || 'movie');
+  }
+
+  function playDownload(id) {
+    AudioEngine.playSelect();
+    nat('playDownload', String(id), nextReq());
+  }
+  function cancelDownload(id) {
+    AudioEngine.playSelect();
+    nat('cancelDownload', String(id), nextReq());
+  }
+  function deleteDownload(id) {
+    AudioEngine.playSelect();
+    if (!confirm('Eliminare questo download dal dispositivo?')) return;
+    nat('deleteDownload', String(id), nextReq());
+  }
+
+  function handleDownloads(d, req) {
+    const items = Array.isArray(d && d.items) ? d.items : [];
+    state.downloads = items;
+    state.downloadsLoaded = true;
+    const sig = items.map(x => x.id + ':' + x.status).join('|');
+    if (state.activeTab === 'downloads') {
+      if (sig !== state.downloadsSig) {
+        state.downloadsSig = sig;
+        renderCurrentView();
+      } else {
+        items.forEach(updateDownloadProgress);
+      }
+    } else {
+      state.downloadsSig = sig;
+    }
+  }
+
+  function updateDownloadProgress(e) {
+    const row = document.getElementById('dl-' + e.id);
+    if (!row) return;
+    const bar = row.querySelector('[data-dl-bar]');
+    if (bar) bar.style.width = Math.max(0, Math.min(100, Number(e.progress) || 0)) + '%';
+    const sub = row.querySelector('[data-dl-status]');
+    if (sub) sub.textContent = downloadStatusText(e);
+  }
+
+  function downloadStatusText(e) {
+    const pct = Math.max(0, Math.min(100, Number(e.progress) || 0));
+    switch (e.status) {
+      case 'completed': return 'Pronto offline' + (fmtBytes(e.totalBytes || e.downloadedBytes) ? ' · ' + fmtBytes(e.totalBytes || e.downloadedBytes) : '');
+      case 'failed': return 'Errore' + (e.error ? ': ' + e.error : '');
+      case 'canceled': return 'Annullato';
+      case 'downloading': return 'Scaricando ' + pct + '%' + (e.segmentsTotal ? ' · ' + e.segmentsDone + '/' + e.segmentsTotal : '');
+      default: return 'In coda';
+    }
+  }
+
+  function renderDownloadsView() {
+    const items = state.downloads || [];
+    const head = `<div class="page"><h1 class="page-title">Download</h1>
+      <p class="page-sub">Film ed episodi salvati per la visione offline</p></div>`;
+    if (!items.length) {
+      return head + `<div class="empty-card">
+        <div class="ico">${ICONS.download}</div>
+        <h2>Nessun download</h2>
+        <p>Apri un film o un episodio e tocca l'icona di download. I file restano sul dispositivo e si guardano anche senza rete.</p>
+      </div>`;
+    }
+    return head + `<div class="dl-list">${items.map(renderDownloadRow).join('')}</div>`;
+  }
+
+  function renderDownloadRow(e) {
+    const pct = Math.max(0, Math.min(100, Number(e.progress) || 0));
+    const sub = downloadStatusText(e);
+    const active = e.status === 'downloading' || e.status === 'queued';
+    const actions = e.status === 'completed'
+      ? `<button class="btn primary" onclick="playDownload('${e.id}')">Guarda</button>
+         <button class="btn ghost" onclick="deleteDownload('${e.id}')">${ICONS.trash} Elimina</button>`
+      : active
+        ? `<button class="btn ghost" onclick="cancelDownload('${e.id}')">Annulla</button>`
+        : `<button class="btn ghost" onclick="deleteDownload('${e.id}')">Elimina</button>`;
+    const tag = e.type === 'tv' ? ('S' + (e.season || 1) + 'E' + (e.episode || 1)) : 'Film';
+    return `<div class="dl-row" id="dl-${e.id}">
+      ${e.posterUrl ? `<img src="${esc(e.posterUrl)}" alt="" loading="lazy" />` : '<div style="width:74px;aspect-ratio:2/3;background:#151518;border-radius:9px;flex-shrink:0"></div>'}
+      <div class="dl-main">
+        <div class="dl-title">${esc(e.title || '')}</div>
+        <div class="dl-sub" data-dl-status>${esc(tag)}${e.episodeTitle ? ' · ' + esc(e.episodeTitle) : ''}<br>${esc(sub)}</div>
+        <div class="dl-bar"><i data-dl-bar style="width:${pct}%"></i></div>
+      </div>
+      <div class="dl-actions">${actions}</div>
+    </div>`;
   }
 
   function setQuickFilter(type) {
@@ -1304,6 +1454,7 @@
       case 'search': c.innerHTML = renderSearchView(); afterRenderSearch(); break;
       case 'mylist': c.innerHTML = renderMyListView(); break;
       case 'categories': c.innerHTML = renderCategoriesView(); break;
+      case 'downloads': c.innerHTML = renderDownloadsView(); break;
       case 'settings': c.innerHTML = renderSettingsView(); break;
       default: c.innerHTML = '';
     }
@@ -1613,6 +1764,13 @@
               ${AudioEngine.enabled ? 'Attivo' : 'Muto'}
             </button>
           </div>
+          <button class="set-row" onclick="switchTab('downloads')">
+            <div>
+              <div class="t1">Download</div>
+              <div class="t2">Film ed episodi disponibili offline</div>
+            </div>
+            <span class="chev">${ICONS.chevron}</span>
+          </button>
           <button class="set-row" onclick="openNativeSettings()">
             <div>
               <div class="t1">Impostazioni SCtv</div>
@@ -1800,6 +1958,10 @@
                 <div class="t">${Number(ep.ep)} • ${esc(ep.title)}</div>
                 <div class="d">${esc(ep.duration || '')}</div>
               </div>
+              <span class="ep-dl" title="Scarica" data-tid="${tid}"
+                data-season="${Number(ep.season) || state.detail.season}"
+                data-ep="${Number(ep.ep) || 1}" data-eid="${Number(ep.id) || 0}"
+                onclick="event.stopPropagation(); downloadFromEl(this)">${ICONS.download}</span>
             </div>
             ${ep.desc ? `<div class="desc">${esc(ep.desc)}</div>` : ''}
           </button>
@@ -1838,6 +2000,7 @@
             <button class="${rating === 'up' ? 'sel' : ''}" aria-label="Mi piace" onclick="setRating(${tid},'up')">${ICONS.thumbUp}</button>
             <button class="${rating === 'love' ? 'sel love' : ''}" aria-label="Adoro" onclick="setRating(${tid},'love')">${ICONS.heart}</button>
           </div>
+          ${it.type === 'tv' ? '' : `<button class="btn-sec" style="grid-column:1/-1" data-tid="${tid}" data-season="1" data-ep="1" data-eid="0" onclick="downloadFromEl(this)">${ICONS.download}<span>Scarica</span></button>`}
         </div>
         ${loadingBlock || `
           <p class="detail-synopsis">${esc(it.synopsis || '')}</p>

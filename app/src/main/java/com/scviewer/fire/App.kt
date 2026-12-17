@@ -23,6 +23,10 @@ class App : Application(), Configuration.Provider {
         super.onCreate()
         instance = this
 
+        // Coda download offline: caricata subito così UI e service vedono lo
+        // stato persistito anche se l'Activity non è ancora partita.
+        com.scviewer.fire.download.DownloadManager.init(this)
+
         // Install a global uncaught-exception handler so any crash leaves a
         // readable breadcrumb in logcat (tag SCViewer-Crash). The handler
         // re-throws to the default JVM behaviour after logging.

@@ -64,7 +64,22 @@ class SctvBridge(
     private val onSetActiveProfile: (profileId: String) -> Unit,
     /** Dominio inserito manualmente dall'utente (error-card o Impostazioni).
      *  Il nativo lo valida, lo salva e rilancia il boot. */
-    private val onSetUserDomain: (domain: String) -> Unit
+    private val onSetUserDomain: (domain: String) -> Unit,
+    /** Download offline di un film (type=movie) o episodio (type=tv).
+     *  episodeId è l'id DB dell'episodio (0 se non disponibile: il nativo lo
+     *  risolve dal detail). I metadati arrivano dal JS per evitare una fetch. */
+    private val onDownload: (
+        titleId: Int, season: Int, episode: Int, episodeId: Int,
+        title: String, episodeTitle: String, posterUrl: String, type: String, req: Int
+    ) -> Unit,
+    /** Richiesta elenco download → push `downloads` {req, items}. */
+    private val onLoadDownloads: (req: Int) -> Unit,
+    /** Annulla un download attivo o in coda (i file parziali restano). */
+    private val onCancelDownload: (id: String, req: Int) -> Unit,
+    /** Elimina record + file dal disco. */
+    private val onDeleteDownload: (id: String, req: Int) -> Unit,
+    /** Riproduci offline un download completato (OfflinePlayerActivity). */
+    private val onPlayDownload: (id: String, req: Int) -> Unit
 ) {
 
     @JavascriptInterface
@@ -159,5 +174,40 @@ class SctvBridge(
     @JavascriptInterface
     fun setUserDomain(domain: String) {
         onSetUserDomain(domain)
+    }
+
+    @JavascriptInterface
+    fun download(
+        titleId: Int,
+        season: Int,
+        episode: Int,
+        episodeId: Int,
+        title: String,
+        episodeTitle: String,
+        posterUrl: String,
+        type: String,
+        req: Int
+    ) {
+        onDownload(titleId, season, episode, episodeId, title, episodeTitle, posterUrl, type, req)
+    }
+
+    @JavascriptInterface
+    fun loadDownloads(req: Int) {
+        onLoadDownloads(req)
+    }
+
+    @JavascriptInterface
+    fun cancelDownload(id: String, req: Int) {
+        onCancelDownload(id, req)
+    }
+
+    @JavascriptInterface
+    fun deleteDownload(id: String, req: Int) {
+        onDeleteDownload(id, req)
+    }
+
+    @JavascriptInterface
+    fun playDownload(id: String, req: Int) {
+        onPlayDownload(id, req)
     }
 }

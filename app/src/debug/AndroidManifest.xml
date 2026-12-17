@@ -13,5 +13,10 @@
             android:exported="true"
             tools:replace="android:exported"
             tools:node="merge" />
+        <activity
+            android:name="com.scviewer.fire.player.OfflinePlayerActivity"
+            android:exported="true"
+            tools:replace="android:exported"
+            tools:node="merge" />
     </application>
 </manifest>
