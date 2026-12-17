@@ -729,6 +729,7 @@
 
     domainHost: '',
     bootReceived: false,
+    lastError: null,          // ultimo evento error: rirenderizzato entrando nell'app
     detail: null,             // {titleId, item, season, episodes, loading, seasonLoading, req}
   };
 
@@ -840,6 +841,7 @@
 
   function handleBoot(d) {
     state.bootReceived = true;
+    state.lastError = null;
     upsertCatalog(d.catalog);
     state.rows = d.rows || state.rows;
     state.heroTitleId = d.heroTitleId || state.heroTitleId;
@@ -967,6 +969,7 @@
   }
 
   function handleError(d) {
+    state.lastError = d || null;
     const msg = (d && d.message) || 'Errore';
     const needsDomain = !!(d && (d.needsDomain === true || d.needsDomain === 'true'));
     const statusMsg = (d && d.statusMessage) ? String(d.statusMessage) : '';
@@ -1124,8 +1127,15 @@
     scrollToTop();
     if (prevId && prevId !== profile.id) showToast('Profilo attivo: ' + profile.name);
     if (!state.bootReceived) {
-      document.getElementById('view-container').innerHTML =
-        `<div class="center-block"><div class="spinner"></div><p style="margin-top:14px">Caricamento catalogo…</p></div>`;
+      // Il boot può fallire mentre il gate profili è ancora aperto: in quel
+      // caso l'error-card (col campo dominio) è stata renderizzata sotto il
+      // gate. La si rirende qui, altrimenti resterebbe uno spinner infinito.
+      if (state.lastError && (state.lastError.needsDomain === true || state.lastError.needsDomain === 'true')) {
+        handleError(state.lastError);
+      } else {
+        document.getElementById('view-container').innerHTML =
+          `<div class="center-block"><div class="spinner"></div><p style="margin-top:14px">Caricamento catalogo…</p></div>`;
+      }
     }
   }
 
