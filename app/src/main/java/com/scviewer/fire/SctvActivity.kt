@@ -237,7 +237,21 @@ class SctvActivity : AppCompatActivity() {
             onOpenSettings = { scope.launch { openNativeSettings() } },
             onOpenSiteInterface = { scope.launch { switchToSite() } },
             onRetryConnection = { jsBootReady() },
-            onSetActiveProfile = { pid -> onProfileSelected(pid) }
+            onSetActiveProfile = { pid -> onProfileSelected(pid) },
+            onSetUserDomain = { domain ->
+                scope.launch {
+                    if (domainRepo.setUserDomain(domain)) {
+                        domainRepo.markDomainWorking(domainRepo.currentDomain())
+                        pushBootPayload()
+                    } else {
+                        pushError(
+                            domainRepo.getStatus().lastMessage.ifBlank {
+                                "Dominio non valido. Usa un URL completo (https://…)."
+                            }
+                        )
+                    }
+                }
+            }
         )
         web.addJavascriptInterface(bridge, "AndroidJs")
         web.webChromeClient = WebChromeClient()
@@ -516,27 +530,54 @@ class SctvActivity : AppCompatActivity() {
     }
 
     private fun pushError(message: String, req: Int? = null) {
-        push("error", JSONObject().put("message", message), req)
+        val status = domainRepo.getStatus()
+        val d = JSONObject()
+            .put("message", message)
+            .put("needsDomain", status.needsUserInput || status.activeUrl.isBlank())
+            .put("activeDomain", status.activeUrl)
+            .put("source", status.source.name)
+            .put("userDomain", status.userUrl ?: JSONObject.NULL)
+            .put("upstreamDomain", status.upstreamUrl ?: JSONObject.NULL)
+            .put("statusMessage", status.lastMessage)
+        push("error", d, req)
     }
 
-    /** Fetch con recovery dominio: sul fallimento marca il dominio corrente e
-     *  riprova UNA volta sul mirror successivo; se il mirror risponde lo
-     *  promuove a primario (persistito) — l'evento domainChanged parte dal
-     *  collector su domainRepo.current. */
+    /**
+     * Fetch with multi-candidate domain recovery.
+     */
     private suspend fun withRecovery(tag: String, fetch: (domain: String) -> JSONObject?): JSONObject? {
-        val primary = domainRepo.currentDomain()
-        val first = withContext(Dispatchers.IO) { fetch(primary) }
-        if (first != null) return first
-        Log.w(TAG, "$tag: fetch fallita su $primary — provo il mirror successivo")
-        domainRepo.markDomainFailed(primary)
-        val candidate = domainRepo.loadCandidate()
-        if (candidate == primary) return null
-        val retry = withContext(Dispatchers.IO) { fetch(candidate) }
-        if (retry != null) {
-            Log.i(TAG, "$tag: mirror $candidate funzionante — promosso a primario")
-            domainRepo.promoteRedirect(candidate)
+        val tried = LinkedHashSet<String>()
+        val candidates = domainRepo.allCandidates().ifEmpty {
+            listOfNotNull(domainRepo.currentDomain().takeIf { it.isNotBlank() })
         }
-        return retry
+        for (candidate in candidates) {
+            val url = DomainRepository.normalize(candidate)
+            if (url.isBlank() || url in tried) continue
+            tried.add(url)
+            Log.i(TAG, "$tag: provo dominio $url")
+            val result = withContext(Dispatchers.IO) { fetch(url) }
+            if (result != null) {
+                domainRepo.markDomainWorking(url)
+                return result
+            }
+            Log.w(TAG, "$tag: fallito su $url")
+            domainRepo.markDomainFailed(url)
+        }
+        // Before asking the user: scrape streaming-community.fly for a fresh link
+        Log.i(TAG, "$tag: provo discovery da streaming-community.fly")
+        val portal = domainRepo.tryDiscoverFromPortal()
+        if (portal != null && portal !in tried) {
+            Log.i(TAG, "$tag: portal ha restituito $portal")
+            val result = withContext(Dispatchers.IO) { fetch(portal) }
+            if (result != null) {
+                domainRepo.markDomainWorking(portal)
+                return result
+            }
+            Log.w(TAG, "$tag: anche il dominio dal portal è fallito ($portal)")
+            domainRepo.markDomainFailed(portal)
+        }
+        domainRepo.setNeedsUserInput(true)
+        return null
     }
 
     private fun pushBootPayload() {
@@ -562,15 +603,27 @@ class SctvActivity : AppCompatActivity() {
     private fun pushBootFallback(uiMode: String) {
         scope.launch {
             val snap = withContext(Dispatchers.IO) {
-                repo.readSnapshot(domainRepo.currentDomain(), uiMode, currentProfileId)
+                val dom = domainRepo.currentDomain()
+                if (dom.isBlank()) null
+                else repo.readSnapshot(dom, uiMode, currentProfileId)
             }
+            val status = domainRepo.getStatus()
             if (snap != null) {
                 booted = true
                 push("boot", snap)
-                pushError("Offline: mostro l'ultimo catalogo in cache")
+                pushError(
+                    status.lastMessage.ifBlank {
+                        "Offline: mostro l'ultimo catalogo in cache. Il dominio ufficiale non risponde."
+                    }
+                )
             } else {
                 booted = false
-                pushError("Connessione al sito non riuscita. Controlla la rete e riprova.")
+                domainRepo.setNeedsUserInput(true)
+                pushError(
+                    status.lastMessage.ifBlank {
+                        "Connessione al sito non riuscita. Nessun dominio ufficiale funziona. Inserisci un dominio valido."
+                    }
+                )
             }
         }
     }

@@ -475,6 +475,8 @@
   .error-card { margin: 40px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 28px 22px; text-align: center; }
   .error-card h2 { font-size: 17px; margin: 0 0 8px; }
   .error-card p { font-size: 12px; color: var(--muted); line-height: 1.6; margin: 0 0 18px; }
+  .error-card .text-input { margin-top: 4px; }
+  .error-card .field-label { text-align: left; }
 </style>
 </head>
 <body>
@@ -966,18 +968,75 @@
 
   function handleError(d) {
     const msg = (d && d.message) || 'Errore';
-    if (!state.bootReceived && !state.shellActive) {
+    const needsDomain = !!(d && (d.needsDomain === true || d.needsDomain === 'true'));
+    const statusMsg = (d && d.statusMessage) ? String(d.statusMessage) : '';
+    const active = (d && d.activeDomain) ? String(d.activeDomain) : '';
+    const userDom = (d && d.userDomain && d.userDomain !== null) ? String(d.userDomain) : '';
+    const upstream = (d && d.upstreamDomain && d.upstreamDomain !== null) ? String(d.upstreamDomain) : '';
+    const source = (d && d.source) ? String(d.source) : '';
+
+    // Domain recovery UI: show full card when we need a manual domain or cold-boot failed
+    if (needsDomain || (!state.bootReceived && !state.shellActive)) {
       setGateStatus('');
       const vc = document.getElementById('view-container');
+      if (!vc) { showToast(msg); return; }
+
+      let infoBits = [];
+      if (active) infoBits.push('Attivo: ' + active.replace(/^https?:\/\//, '').replace(/\/$/, ''));
+      if (source) infoBits.push('fonte: ' + source);
+      if (userDom) infoBits.push('manuale: ' + userDom.replace(/^https?:\/\//, '').replace(/\/$/, ''));
+      if (upstream) infoBits.push('GitHub: ' + upstream.replace(/^https?:\/\//, '').replace(/\/$/, ''));
+      const infoLine = infoBits.length
+        ? `<p style="font-size:11px;color:var(--muted);margin:0 0 12px;line-height:1.5">${esc(infoBits.join(' · '))}</p>`
+        : '';
+      const statusLine = statusMsg
+        ? `<p style="font-size:11px;color:#FBBF24;margin:0 0 12px;line-height:1.5">${esc(statusMsg)}</p>`
+        : '';
+      const prefill = esc(userDom || active || '');
+      const domainBlock = needsDomain ? `
+        <div style="margin-top:18px;text-align:left">
+          <label class="field-label">Inserisci un dominio funzionante</label>
+          <input id="domain-input" class="text-input" type="url" inputmode="url" autocomplete="off"
+            placeholder="https://streamingcommunityz.eat/" value="${prefill}" />
+          <p style="font-size:11px;color:var(--muted);margin:8px 0 0;line-height:1.45">
+            Quando il dominio ufficiale (GitHub) torna disponibile l'app ci ripassa automaticamente.
+          </p>
+          <button class="btn primary" style="width:100%;margin-top:12px;min-width:0" onclick="submitUserDomain()">Usa questo dominio</button>
+        </div>` : '';
+
       vc.innerHTML = `<div class="error-card">
         <h2>Connessione non riuscita</h2>
         <p>${esc(msg)}</p>
+        ${statusLine}
+        ${infoLine}
         <button class="btn primary" style="min-width:160px" onclick="retryConnection()">Riprova</button>
+        ${domainBlock}
       </div>`;
+      if (needsDomain) {
+        const inp = document.getElementById('domain-input');
+        if (inp) setTimeout(() => { try { inp.focus(); } catch (e) {} }, 80);
+      }
     } else {
       showToast(msg);
     }
   }
+
+  function submitUserDomain() {
+    AudioEngine.playSelect();
+    const el = document.getElementById('domain-input');
+    const raw = (el && el.value || '').trim();
+    if (!raw) {
+      showToast('Inserisci un URL (es. https://streamingcommunityz.eat/)');
+      return;
+    }
+    if (Native && typeof Native.setUserDomain === 'function') {
+      setGateStatus('Salvo dominio…');
+      Native.setUserDomain(raw);
+    } else {
+      showToast('Bridge nativo non attivo');
+    }
+  }
+
   function retryConnection() { AudioEngine.playSelect(); nat('retryConnection'); setGateStatus('Riconnessione…'); }
 
   function handleDomainChanged(d) {

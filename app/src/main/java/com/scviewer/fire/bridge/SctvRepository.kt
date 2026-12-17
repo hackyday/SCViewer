@@ -381,6 +381,30 @@ class SctvRepository(private val context: Context) {
             seasonNo
         } else 0
 
+        val seasonsArr = JSONArray()
+        val siteSeasons = rawTitle.optJSONArray("seasons")
+            ?: props.optJSONArray("seasons")
+        if (siteSeasons != null && siteSeasons.length() > 0) {
+            for (i in 0 until siteSeasons.length()) {
+                val s = siteSeasons.optJSONObject(i) ?: continue
+                val num = s.optInt("number", s.optInt("season", i + 1)).coerceAtLeast(1)
+                val label = s.optString("name").ifBlank {
+                    s.optString("label").ifBlank { "Stagione $num" }
+                }
+                seasonsArr.put(JSONObject().put("number", num).put("label", label))
+            }
+        } else {
+            val count = (t.seasonsCount ?: 0).coerceAtLeast(if (defaultSeason > 0) defaultSeason else 0)
+            if (count > 0) {
+                for (n in 1..count) {
+                    seasonsArr.put(JSONObject().put("number", n).put("label", "Stagione $n"))
+                }
+            } else if (defaultSeason > 0) {
+                seasonsArr.put(JSONObject().put("number", defaultSeason).put("label", "Stagione $defaultSeason"))
+            }
+        }
+        if (seasonsArr.length() > 0) item.put("seasonsList", seasonsArr)
+
         val entry = DetailEntry(
             item = item,
             slug = t.slug,

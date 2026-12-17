@@ -622,10 +622,23 @@ class MainActivity : AppCompatActivity(), SCWebViewClient.PageListener {
     }
 
     private fun updateDomainLabel() {
-        val url = domainRepo.currentDomain()
-        val host = Uri.parse(url).host ?: url
-        domainLabel.text = host
-
+        val status = domainRepo.getStatus()
+        val host = if (status.activeUrl.isNotBlank()) {
+            Uri.parse(status.activeUrl).host ?: status.activeUrl
+        } else {
+            "—"
+        }
+        val src = when (status.source) {
+            DomainRepository.DomainStatus.Source.UPSTREAM -> "GitHub"
+            DomainRepository.DomainStatus.Source.USER -> "manuale"
+            DomainRepository.DomainStatus.Source.PROMOTED -> "promosso"
+            else -> "?"
+        }
+        domainLabel.text = if (status.needsUserInput) {
+            "$host · inserisci dominio"
+        } else {
+            "$host ($src)"
+        }
     }
 
     // -- PageListener ---------------------------------------------------------

@@ -92,4 +92,79 @@ object DomainFetcher {
         }?.takeIf { it.startsWith("http") } ?: return null
         return DomainsConfig(streamingcommunity = url)
     }
+
+    /**
+     * Last-resort discovery: scrape https://www.streaming-community.fly/ for an
+     * <a> whose visible text contains "StreamingCommunity" and return its href.
+     * Used only when GitHub domains_s.json and all known candidates already failed,
+     * before prompting the user for a manual domain.
+     */
+    suspend fun discoverFromPortal(): String? = withContext(Dispatchers.IO) {
+        val urls = listOf(
+            "https://www.streaming-community.fly/",
+            "https://www.streaming-community.fly"
+        )
+        for (pageUrl in urls) {
+            val found = tryScrapePortal(pageUrl)
+            if (found != null) return@withContext found
+        }
+        null
+    }
+
+    private fun tryScrapePortal(pageUrl: String): String? = runCatching {
+        val req = Request.Builder()
+            .url(pageUrl)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            )
+            .header("Accept", "text/html,application/xhtml+xml")
+            .header("Cache-Control", "no-cache")
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            val html = resp.body?.string().orEmpty()
+            if (html.isBlank()) return@runCatching null
+            extractStreamingCommunityHref(html)
+        }
+    }.getOrNull()
+
+    /**
+     * Find <a href="...">…StreamingCommunity…</a> (case-insensitive on label).
+     * Prefer absolute https links that look like a streamingcommunity* host.
+     */
+    internal fun extractStreamingCommunityHref(html: String): String? {
+        val anchorRe = Regex(
+            """<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        val candidates = mutableListOf<String>()
+        for (m in anchorRe.findAll(html)) {
+            val href = m.groupValues[1].trim()
+            val text = m.groupValues[2]
+                .replace(Regex("<[^>]+>"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (!text.contains("StreamingCommunity", ignoreCase = true) &&
+                !href.contains("streamingcommunity", ignoreCase = true)
+            ) continue
+            if (!href.startsWith("http://") && !href.startsWith("https://")) continue
+            // Skip the portal itself and social share links
+            val host = runCatching { java.net.URI(href).host?.lowercase() }.getOrNull().orEmpty()
+            if (host.contains("streaming-community.fly")) continue
+            if (host.contains("telegram.") || host.contains("wa.me") ||
+                host.contains("facebook.") || host.contains("twitter.") ||
+                host.contains("x.com")
+            ) continue
+            candidates.add(href)
+        }
+        // Prefer hosts that look like streamingcommunity*
+        val preferred = candidates.firstOrNull { href ->
+            val host = runCatching { java.net.URI(href).host?.lowercase() }.getOrNull().orEmpty()
+            host.contains("streamingcommunity")
+        }
+        return preferred ?: candidates.firstOrNull()
+    }
 }

@@ -80,6 +80,14 @@ object SiteCatalog {
                 Log.i(TAG, "fetchProps: HTTP ${resp.code} url=${resp.request.url}")
                 if (!resp.isSuccessful) return@use null
                 val html = resp.body?.string() ?: return@use null
+                if (html.length < 800 ||
+                    html.contains("Just a moment", ignoreCase = true) ||
+                    html.contains("cf-browser-verification") ||
+                    (html.contains("Redirecting to") && !html.contains("data-page="))
+                ) {
+                    Log.w(TAG, "fetchProps: body looks like challenge/redirect (len=${html.length})")
+                    return@use null
+                }
                 val m = Regex("data-page=\"([^\"]+)\"").find(html) ?: return@use null
                 val parsed = JSONObject(htmlUnescaped(m.groupValues[1]))
                 Log.i(TAG, "fetchProps: component=${parsed.optString("component")}")
@@ -109,6 +117,14 @@ object SiteCatalog {
                 Log.i(TAG, "fetchEnvelope: HTTP ${resp.code} url=${resp.request.url}")
                 if (!resp.isSuccessful) return@use null
                 val html = resp.body?.string() ?: return@use null
+                if (html.length < 800 ||
+                    html.contains("Just a moment", ignoreCase = true) ||
+                    html.contains("cf-browser-verification") ||
+                    (html.contains("Redirecting to") && !html.contains("data-page="))
+                ) {
+                    Log.w(TAG, "fetchEnvelope: body looks like challenge/redirect (len=${html.length})")
+                    return@use null
+                }
                 val m = Regex("data-page=\"([^\"]+)\"").find(html) ?: return@use null
                 JSONObject(htmlUnescaped(m.groupValues[1]))
             }

@@ -126,4 +126,18 @@
     <string name="update_downloading">Download aggiornamento %s…</string>
     <string name="update_ready">Aggiornamento pronto, avvio installazione…</string>
     <string name="update_download_failed">Download non riuscito, riprova dal badge</string>
+
+    <string name="settings_domain_label">Dominio catalogo</string>
+    <string name="settings_domain_hint">Se il dominio ufficiale (GitHub) non funziona puoi inserirne uno manualmente. Quando quello ufficiale torna disponibile l\'app ci ripassa da sola.</string>
+    <string name="settings_domain_status">Stato: %1$s</string>
+    <string name="settings_domain_source_upstream">ufficiale (GitHub)</string>
+    <string name="settings_domain_source_user">manuale</string>
+    <string name="settings_domain_source_promoted">promosso</string>
+    <string name="settings_domain_source_none">nessuno</string>
+    <string name="settings_domain_apply">Applica dominio</string>
+    <string name="settings_domain_clear">Rimuovi dominio manuale</string>
+    <string name="domain_user_saved">Dominio manuale salvato</string>
+    <string name="domain_user_invalid">Dominio non valido (usa https://…)</string>
+    <string name="domain_needs_input">Nessun dominio funziona — inseriscine uno nelle Impostazioni o nella card di errore</string>
 </resources>
+

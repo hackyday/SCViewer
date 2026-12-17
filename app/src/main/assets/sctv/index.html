@@ -525,10 +525,6 @@
         const cur = CATALOG[idx];
         if (fieldsOverride) {
           Object.assign(cur, fieldsOverride);
-          // seasons: preferisci sempre il conteggio più alto
-          if (fieldsOverride.seasons != null) {
-            cur.seasons = Math.max(Number(cur.seasons) || 0, Number(fieldsOverride.seasons) || 0);
-          }
           return cur;
         }
         if (metaScore(item) > metaScore(cur)) {
@@ -536,20 +532,9 @@
           if (cur.top10Rank !== undefined && item.top10Rank === undefined) {
             item.top10Rank = cur.top10Rank;
           }
-          // seasons: 0 dal list non deve cancellare un valore più alto già noto
-          // (stesso problema del phone: list seasons:0 bloccava il detail).
-          const prevSeasons = Number(cur.seasons) || 0;
-          const nextSeasons = Number(item.seasons) || 0;
           CATALOG[idx] = item;
-          CATALOG[idx].seasons = Math.max(prevSeasons, nextSeasons);
-        } else {
-          if (!cur.synopsis && item.synopsis) {
-            cur.synopsis = item.synopsis;
-          }
-          // Anche se metaScore non vince, aggiorna seasons se il nuovo è maggiore
-          const vn = Number(item.seasons) || 0;
-          const cn = Number(cur.seasons) || 0;
-          if (vn > cn) cur.seasons = vn;
+        } else if (!cur.synopsis && item.synopsis) {
+          cur.synopsis = item.synopsis;
         }
         return CATALOG[idx];
       }
@@ -837,8 +822,11 @@
           }
 
           case 'error': {
-            if (!bootReceived) renderErrorCard(d.message || 'Errore di connessione');
-            else showToast(d.message || 'Errore');
+            if (!bootReceived) {
+              renderErrorCard(d.message || 'Errore di connessione', d);
+            } else {
+              showToast(d.message || 'Errore');
+            }
             // Rilascia le attese correlate al req fallito (spinner stagione).
             if (pendingSeason && ev.req === pendingSeason.req) {
               pendingSeason = null;
@@ -1144,20 +1132,68 @@
     }
     setInterval(updateClock, 15000);
 
-    /** Card di errore con Riprova (bridge retryConnection). */
-    function renderErrorCard(msg) {
+    /** Card di errore con Riprova + inserimento dominio manuale. */
+    function renderErrorCard(msg, meta) {
       const container = document.getElementById('view-container');
+      const needsDomain = !!(meta && (meta.needsDomain || meta.needsDomain === true));
+      const statusMsg = (meta && meta.statusMessage) ? String(meta.statusMessage) : '';
+      const active = (meta && meta.activeDomain) ? String(meta.activeDomain) : '';
+      const userDom = (meta && meta.userDomain && meta.userDomain !== null) ? String(meta.userDomain) : '';
+      const upstream = (meta && meta.upstreamDomain && meta.upstreamDomain !== null) ? String(meta.upstreamDomain) : '';
+      const source = (meta && meta.source) ? String(meta.source) : '';
+      let infoBits = [];
+      if (active) infoBits.push('Attivo: ' + active.replace(/^https?:\/\//, '').replace(/\/$/, ''));
+      if (source) infoBits.push('fonte: ' + source);
+      if (userDom) infoBits.push('manuale: ' + userDom.replace(/^https?:\/\//, '').replace(/\/$/, ''));
+      if (upstream) infoBits.push('GitHub: ' + upstream.replace(/^https?:\/\//, '').replace(/\/$/, ''));
+      const infoLine = infoBits.length ? `<p class="text-xs text-zinc-500 mb-4">${infoBits.join(' · ')}</p>` : '';
+      const statusLine = statusMsg ? `<p class="text-xs text-amber-400/90 mb-4">${statusMsg}</p>` : '';
+      const domainBlock = `
+        <div class="mt-6 text-left">
+          <label class="block text-xs text-zinc-400 mb-2">Inserisci un dominio funzionante</label>
+          <input id="domain-input" type="text" inputmode="url" autocomplete="off"
+            placeholder="https://streamingcommunityz.eat/"
+            value="${userDom || active || ''}"
+            class="tv-focusable w-full px-4 py-3 rounded-xl bg-black/40 border border-white/15 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-[#E50914]" />
+          <p class="text-[11px] text-zinc-500 mt-2">Quando il dominio ufficiale (GitHub) torna disponibile l'app ci ripassa automaticamente.</p>
+          <button onclick="submitUserDomain()" class="tv-focusable mt-3 w-full px-6 py-3 rounded-xl bg-zinc-100 hover:bg-white text-black font-bold text-sm">Usa questo dominio</button>
+        </div>`;
       container.innerHTML = `
-        <div class="pt-32 px-6 sm:px-10 max-w-2xl mx-auto text-center">
-          <div class="bg-[#18181B] border border-white/10 rounded-2xl p-12 shadow-xl">
+        <div class="pt-24 px-6 sm:px-10 max-w-2xl mx-auto text-center">
+          <div class="bg-[#18181B] border border-white/10 rounded-2xl p-10 shadow-xl">
             <h2 class="text-2xl font-bold mb-2">Connessione al sito…</h2>
-            <p class="text-sm text-zinc-400 mb-6">${msg}</p>
-            <button onclick="retryConnection()" class="tv-focusable px-6 py-3 rounded-xl bg-[#E50914] hover:bg-[#FF1E27] text-white font-bold text-sm">Riprova</button>
+            <p class="text-sm text-zinc-400 mb-3">${msg || 'Errore di connessione'}</p>
+            ${statusLine}
+            ${infoLine}
+            <div class="flex flex-col sm:flex-row gap-3 justify-center">
+              <button onclick="retryConnection()" class="tv-focusable px-6 py-3 rounded-xl bg-[#E50914] hover:bg-[#FF1E27] text-white font-bold text-sm">Riprova</button>
+            </div>
+            ${domainBlock}
           </div>
         </div>`;
       markFocusableCacheDirty();
       refreshFocusableElements();
-      setTVFocus(focusableList[0]);
+      // Prefer focus on domain input when we need a domain, else Riprova.
+      const prefer = needsDomain
+        ? (document.getElementById('domain-input') || focusableList[0])
+        : focusableList[0];
+      if (prefer) setTVFocus(prefer);
+    }
+
+    function submitUserDomain() {
+      AudioEngine.playSelect();
+      const el = document.getElementById('domain-input');
+      const raw = (el && el.value || '').trim();
+      if (!raw) {
+        showToast('Inserisci un URL (es. https://streamingcommunityz.eat/)');
+        return;
+      }
+      if (Native && Native.setUserDomain) {
+        showViewLoading();
+        Native.setUserDomain(raw);
+      } else {
+        showToast('Bridge nativo non attivo');
+      }
     }
 
     /**
@@ -2534,13 +2570,7 @@
 
       // Fix TV #4: filtro stagione sul campo ep.season (il selettore <select>
       // è stato sostituito da coppie di bottoni ◀/▶ navigabili col D-pad).
-      // seasons: max tra campo seasons, stagione corrente, e stagione max negli episodi
-      // (evita frecce ◀/▶ bloccate a 1 quando il list aveva seasons:0).
-      let seasonTotal = Math.max(Number(item.seasons) || 0, Number(state.detailSelectedSeason) || 1);
-      for (const ep of (item.episodes || [])) {
-        seasonTotal = Math.max(seasonTotal, Number(ep.season) || 1);
-      }
-      if (seasonTotal < 1) seasonTotal = 1;
+      const seasonTotal = item.seasons || 1;
       const eps = (item.episodes || []).filter(ep => (ep.season || 1) === state.detailSelectedSeason);
 
       const episodesSection = item.type === 'tv' && ((item.episodes || []).length > 0 || item.seasons > 0) ? `
@@ -2682,11 +2712,7 @@
     function changeDetailSeason(n) {
       const item = getTitleById(state.detailModalTitleId);
       if (!item) return;
-      let max = Math.max(Number(item && item.seasons) || 0, Number(state.detailSelectedSeason) || 1);
-      for (const ep of ((item && item.episodes) || [])) {
-        max = Math.max(max, Number(ep.season) || 1);
-      }
-      if (max < 1) max = 1;
+      const max = (item && item.seasons) || 1;
       const next = Math.min(max, Math.max(1, parseInt(n, 10) || 1));
       if (next === state.detailSelectedSeason) return;
       AudioEngine.playTick();

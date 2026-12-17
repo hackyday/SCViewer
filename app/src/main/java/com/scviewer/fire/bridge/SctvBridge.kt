@@ -61,7 +61,10 @@ class SctvBridge(
      *  progressChanged) per ridisegnare la UI col profilo scelto. Chiamato
      *  anche PRIMA di bootReady (profilo salvato in localStorage) così anche
      *  il primo payload è scoped. */
-    private val onSetActiveProfile: (profileId: String) -> Unit
+    private val onSetActiveProfile: (profileId: String) -> Unit,
+    /** Dominio inserito manualmente dall'utente (error-card o Impostazioni).
+     *  Il nativo lo valida, lo salva e rilancia il boot. */
+    private val onSetUserDomain: (domain: String) -> Unit
 ) {
 
     @JavascriptInterface
@@ -150,5 +153,11 @@ class SctvBridge(
     @JavascriptInterface
     fun setActiveProfile(profileId: String) {
         onSetActiveProfile(profileId)
+    }
+
+    /** Dominio manuale dall'error-card / impostazioni JS. */
+    @JavascriptInterface
+    fun setUserDomain(domain: String) {
+        onSetUserDomain(domain)
     }
 }
