@@ -652,7 +652,6 @@
               syncAudioIcons();
             }
             if (state.currentProfile) renderCurrentView();
-            requestDownloads();
             break;
           }
 
@@ -1084,7 +1083,6 @@
       { id: 'new', label: 'New & Popular', icon: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>` },
       { id: 'mylist', label: 'My List', icon: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>` },
       { id: 'categories', label: 'Categories', icon: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>` },
-      { id: 'downloads', label: 'Download', icon: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 21h14"/></svg>` },
       { id: 'settings', label: 'Settings', icon: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>` },
     ];
 
@@ -1549,8 +1547,7 @@
       // push myListChanged nativi — toggle incluso): NESSUN loadTab, niente
       // rete; gli item minimi per i preferiti fuori CATALOG arrivano già coi
       // push (applyMyListItems) e le card vengono risolte in renderMyListView.
-      if (tabId === 'search' || tabId === 'categories' || tabId === 'mylist' || tabId === 'downloads') {
-        if (tabId === 'downloads' && !state.downloadsLoaded) requestDownloads();
+      if (tabId === 'search' || tabId === 'categories' || tabId === 'mylist') {
         if (tabId === 'categories' &&
             !Array.isArray(state.categoriesGenres) &&
             !state.categoriesLoading &&
@@ -2773,11 +2770,6 @@
                     </div>
                     <p class="text-xs text-zinc-400 line-clamp-2">${ep.desc || ''}</p>
                   </div>
-                  <button onclick="event.stopPropagation(); downloadFromEl(this)"
-                    data-tid="${numericTitleId(item)}" data-season="${ep.season || 1}"
-                    data-ep="${ep.ep}" data-eid="${ep.id || 0}"
-                    class="tv-focusable shrink-0 w-10 h-10 rounded-full bg-white/[0.1] border border-white/20 flex items-center justify-center hover:bg-[#E50914] transition"
-                    title="Scarica">${ICONS.download}</button>
                 </div>
               `).join('')}
             </div>
@@ -2804,10 +2796,6 @@
                 <span>${item.comingSoon ? 'Play Teaser' : 'Play'}</span>
               </button>
 
-              ${item.type === 'tv' ? '' : `<button onclick="downloadFromEl(this)" data-tid="${numericTitleId(item)}" data-season="1" data-ep="1" data-eid="0"
-                class="tv-focusable px-5 py-3 rounded-xl bg-white/[0.12] hover:bg-white/[0.2] border border-white/20 font-bold text-sm flex items-center gap-2 transition" title="Scarica">
-                ${ICONS.download}<span>Scarica</span>
-              </button>`}
 
               <button onclick="toggleMyList('${item.id}')"
                 class="tv-focusable px-5 py-3 rounded-xl bg-white/[0.12] hover:bg-white/[0.2] border border-white/20 font-bold text-sm flex items-center gap-2 transition">

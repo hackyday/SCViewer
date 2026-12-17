@@ -79,7 +79,9 @@ class SctvBridge(
     /** Elimina record + file dal disco. */
     private val onDeleteDownload: (id: String, req: Int) -> Unit,
     /** Riproduci offline un download completato (OfflinePlayerActivity). */
-    private val onPlayDownload: (id: String, req: Int) -> Unit
+    private val onPlayDownload: (id: String, req: Int) -> Unit,
+    /** true su telefono (touch): i download sono disponibili solo lì. */
+    private val isPhoneDevice: () -> Boolean
 ) {
 
     @JavascriptInterface
@@ -210,4 +212,8 @@ class SctvBridge(
     fun playDownload(id: String, req: Int) {
         onPlayDownload(id, req)
     }
+
+    /** Form factor: su TV/fire stick i download sono disabilitati. */
+    @JavascriptInterface
+    fun isPhone(): Boolean = isPhoneDevice()
 }

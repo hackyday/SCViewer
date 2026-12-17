@@ -280,7 +280,8 @@ class SctvActivity : AppCompatActivity() {
                     pushDownloads(req)
                 }
             },
-            onPlayDownload = { id, req -> scope.launch { jsPlayDownload(id, req) } }
+            onPlayDownload = { id, req -> scope.launch { jsPlayDownload(id, req) } },
+            isPhoneDevice = { isPhoneMode }
         )
         web.addJavascriptInterface(bridge, "AndroidJs")
         web.webChromeClient = WebChromeClient()
@@ -475,6 +476,10 @@ class SctvActivity : AppCompatActivity() {
         type: String,
         req: Int
     ) {
+        if (!isPhoneMode) {
+            pushError("Download disponibili solo sul telefono", req)
+            return
+        }
         if (titleId <= 0) {
             pushError("Titolo non valido", req)
             return

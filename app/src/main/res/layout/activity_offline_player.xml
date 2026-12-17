@@ -1,17 +1,223 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Player OFFLINE: stessa interfaccia del player principale (top bar,
+     titolo, vignette, scrubber e tasti centrali) ma con PlayerView Media3
+     al posto della WebView. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#000000"
+    android:background="@color/black"
     android:keepScreenOn="true">
 
     <androidx.media3.ui.PlayerView
         android:id="@+id/offlinePlayerView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#000000"
-        app:show_buffering="when_playing"
-        app:use_controller="true" />
+        android:background="@color/black"
+        app:use_controller="false" />
 
+    <!-- Superficie tap: mostra/nascondi i controlli (sotto le barre). -->
+    <View
+        android:id="@+id/offlineTapLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clickable="true"
+        android:focusable="false" />
+
+    <!-- Vignette superiore -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="160dp"
+        android:layout_gravity="top"
+        android:background="@drawable/player_gradient_top" />
+
+    <LinearLayout
+        android:id="@+id/offlineTopBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:orientation="horizontal"
+        android:paddingStart="28dp"
+        android:paddingTop="18dp"
+        android:paddingEnd="28dp"
+        android:paddingBottom="8dp">
+
+        <TextView
+            android:id="@+id/offlineBack"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/player_focus"
+            android:paddingStart="18dp"
+            android:paddingTop="10dp"
+            android:paddingEnd="18dp"
+            android:paddingBottom="10dp"
+            android:text="‹  Download"
+            android:textColor="@color/white"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:orientation="vertical"
+        android:paddingTop="18dp">
+
+        <TextView
+            android:id="@+id/offlineTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:textColor="@color/white"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/offlineEpisode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:textColor="@color/sc_text_secondary"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- Vignette inferiore -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="220dp"
+        android:layout_gravity="bottom"
+        android:background="@drawable/player_gradient_bottom" />
+
+    <!-- Controlli inferiori -->
+    <LinearLayout
+        android:id="@+id/offlineBottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:orientation="vertical"
+        android:paddingStart="32dp"
+        android:paddingEnd="32dp"
+        android:paddingBottom="24dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/offlineTimeCur"
+                android:layout_width="56dp"
+                android:layout_height="wrap_content"
+                android:gravity="end"
+                android:text="00:00"
+                android:textColor="@color/sc_text_secondary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <SeekBar
+                android:id="@+id/offlineScrubber"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="12dp"
+                android:layout_weight="1"
+                android:max="100"
+                android:minHeight="30dp"
+                android:focusable="false"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:progressBackgroundTint="#40FFFFFF"
+                android:progressTint="@color/sc_accent"
+                android:splitTrack="false"
+                android:thumb="@drawable/player_seek_thumb"
+                android:thumbTint="@color/white" />
+
+            <TextView
+                android:id="@+id/offlineTimeTot"
+                android:layout_width="56dp"
+                android:layout_height="wrap_content"
+                android:text="00:00"
+                android:textColor="@color/sc_text_secondary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="14dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/offlinePlay"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
+                android:background="@drawable/player_play_button"
+                android:gravity="center"
+                android:text="▶"
+                android:textColor="@color/player_play_text"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/offlineRew"
+                android:layout_width="wrap_content"
+                android:layout_height="52dp"
+                android:layout_marginStart="18dp"
+                android:background="@drawable/player_focus"
+                android:gravity="center"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="⟲ 10"
+                android:textColor="@color/white"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/offlineFfw"
+                android:layout_width="wrap_content"
+                android:layout_height="52dp"
+                android:layout_marginStart="18dp"
+                android:background="@drawable/player_focus"
+                android:gravity="center"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="10 ⟳"
+                android:textColor="@color/white"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/offlineMute"
+                android:layout_width="wrap_content"
+                android:layout_height="52dp"
+                android:layout_marginStart="18dp"
+                android:background="@drawable/player_focus"
+                android:gravity="center"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="AUDIO"
+                android:textColor="@color/white"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/offlineSpeed"
+                android:layout_width="wrap_content"
+                android:layout_height="52dp"
+                android:layout_marginStart="18dp"
+                android:background="@drawable/player_focus"
+                android:gravity="center"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="1x"
+                android:textColor="@color/white"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
 </FrameLayout>

@@ -1690,11 +1690,19 @@ class PlayerActivity : Activity() {
         val list = focusOrder
         if (list.isEmpty()) return
         focusIdx = ((focusIdx + delta) % list.size + list.size) % list.size
-        list.forEach { it.background = resources.getDrawable(R.drawable.player_pill, theme) }
-        // l'anello bianco via player_focus: applicalo al selezionato
-        list[focusIdx].background = resources.getDrawable(R.drawable.player_focus, theme)
-        // eccezione: i bottoni bianchi (play/skip/next-play) mantengono il fondo bianco
-        // e mostrano il ring via outline — gestito dal layer-list del drawable.
+        list.forEach {
+            it.background = if (it === playBtn) {
+                resources.getDrawable(R.drawable.player_play_button, theme)
+            } else {
+                resources.getDrawable(R.drawable.player_pill, theme)
+            }
+        }
+        // L'anello bianco via player_focus va al selezionato, tranne il tasto
+        // play: ha un selector proprio (bianco a riposo, nero+ring su focus)
+        // così resta leggibile sul selettore bianco del TV.
+        if (list[focusIdx] !== playBtn) {
+            list[focusIdx].background = resources.getDrawable(R.drawable.player_focus, theme)
+        }
         list[focusIdx].requestFocus()
     }
 
