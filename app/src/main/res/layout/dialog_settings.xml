@@ -5,15 +5,16 @@
 
     <ScrollView
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="wrap_content"
         android:layout_gravity="center"
-        android:fillViewport="true"
+        android:fillViewport="false"
         android:scrollbars="vertical"
         android:clipToPadding="false"
         android:paddingTop="24dp"
         android:paddingBottom="24dp">
 
         <LinearLayout
+            android:id="@+id/settingsContent"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="center_horizontal"

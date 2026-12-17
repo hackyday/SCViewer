@@ -4,8 +4,8 @@ import android.app.Dialog
 import android.content.Context
 import android.os.Bundle
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
@@ -39,9 +39,10 @@ class SettingsDialog(
         window?.apply {
             setLayout(
                 WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT
+                WindowManager.LayoutParams.WRAP_CONTENT
             )
             setDimAmount(0.6f)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
 
         // -- Interfaccia primaria (segmented in cima) -------------------------
@@ -184,61 +185,70 @@ class SettingsDialog(
 
         // -- Dominio catalogo (stato + override manuale) -----------------------
         val domainRepo = DomainRepository.get(context)
-        val status = domainRepo.getStatus()
-        val rootScroll = findViewById<View>(android.R.id.content)
-            ?.let { it as? ViewGroup }
-        // dialog_settings root is a FrameLayout > ScrollView > LinearLayout
-        val content = (findViewById<View>(R.id.settingsCancel)?.parent as? LinearLayout)
-        val domainEdit = EditText(context).apply {
-            id = View.generateViewId()
-            setText(status.userUrl ?: status.activeUrl)
-            hint = "https://streamingcommunityz.eat/"
-            setTextColor(0xFFF4F4F5.toInt())
-            setHintTextColor(0xFF71717A.toInt())
-            setBackgroundColor(0x33000000)
-            setPadding(24, 20, 24, 20)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            isSingleLine = true
-        }
-        val sourceLabel = when (status.source) {
-            DomainRepository.DomainStatus.Source.UPSTREAM ->
-                context.getString(R.string.settings_domain_source_upstream)
-            DomainRepository.DomainStatus.Source.USER ->
-                context.getString(R.string.settings_domain_source_user)
-            DomainRepository.DomainStatus.Source.PROMOTED ->
-                context.getString(R.string.settings_domain_source_promoted)
-            else -> context.getString(R.string.settings_domain_source_none)
-        }
+        val card = findViewById<LinearLayout>(R.id.settingsContent)
+        val buttonsRow = findViewById<View>(R.id.settingsCancel)?.parent as? View
+        val insertAt = if (card != null && buttonsRow != null) card.indexOfChild(buttonsRow) else -1
+        val density = context.resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+
         val statusText = TextView(context).apply {
-            text = buildString {
-                append(context.getString(R.string.settings_domain_status, sourceLabel))
-                if (status.activeUrl.isNotBlank()) append("\n").append(status.activeUrl)
-                if (status.lastMessage.isNotBlank()) append("\n").append(status.lastMessage)
-                if (status.needsUserInput) append("\n").append(context.getString(R.string.domain_needs_input))
-            }
             setTextColor(0xFFA1A1AA.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, 8, 0, 8)
         }
+        fun renderDomainStatus() {
+            val st = domainRepo.getStatus()
+            val sourceLabel = when (st.source) {
+                DomainRepository.DomainStatus.Source.UPSTREAM ->
+                    context.getString(R.string.settings_domain_source_upstream)
+                DomainRepository.DomainStatus.Source.USER ->
+                    context.getString(R.string.settings_domain_source_user)
+                DomainRepository.DomainStatus.Source.PROMOTED ->
+                    context.getString(R.string.settings_domain_source_promoted)
+                else -> context.getString(R.string.settings_domain_source_none)
+            }
+            statusText.text = buildString {
+                append(context.getString(R.string.settings_domain_status, sourceLabel))
+                if (st.activeUrl.isNotBlank()) append("\n").append(st.activeUrl)
+                if (st.lastMessage.isNotBlank()) append("\n").append(st.lastMessage)
+                if (st.needsUserInput) append("\n").append(context.getString(R.string.domain_needs_input))
+            }
+        }
+
         val domainTitle = TextView(context).apply {
             text = context.getString(R.string.settings_domain_label)
             setTextColor(0xFFA1A1AA.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(0, 20, 0, 4)
         }
         val domainHint = TextView(context).apply {
             text = context.getString(R.string.settings_domain_hint)
             setTextColor(0xFF71717A.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(0, 0, 0, 8)
+        }
+        val domainEdit = EditText(context).apply {
+            id = View.generateViewId()
+            val st = domainRepo.getStatus()
+            setText(st.userUrl ?: st.activeUrl)
+            hint = "https://streamingcommunityz.eat/"
+            setTextColor(0xFFF4F4F5.toInt())
+            setHintTextColor(0xFF71717A.toInt())
+            setBackgroundResource(R.drawable.bg_sctv_card)
+            setPadding(dp(12), 0, dp(12), 0)
+            gravity = Gravity.CENTER_VERTICAL
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI
         }
         val applyDomainBtn = Button(context).apply {
             text = context.getString(R.string.settings_domain_apply)
+            setBackgroundResource(R.drawable.bg_sctv_button_primary)
+            isAllCaps = false
+            setTextColor(context.getColor(R.color.sctv_text_primary))
             setOnClickListener {
-                val raw = domainEdit.text?.toString().orEmpty()
+                val raw = domainEdit.text?.toString().orEmpty().trim()
                 if (domainRepo.setUserDomain(raw)) {
                     Toast.makeText(context, R.string.domain_user_saved, Toast.LENGTH_SHORT).show()
-                    statusText.text = domainRepo.getStatus().lastMessage
+                    domainEdit.setText(domainRepo.currentDomain())
+                    renderDomainStatus()
                 } else {
                     Toast.makeText(context, R.string.domain_user_invalid, Toast.LENGTH_SHORT).show()
                 }
@@ -246,20 +256,46 @@ class SettingsDialog(
         }
         val clearDomainBtn = Button(context).apply {
             text = context.getString(R.string.settings_domain_clear)
+            setBackgroundResource(R.drawable.bg_sctv_button_ghost)
+            isAllCaps = false
+            setTextColor(context.getColor(R.color.sctv_text_secondary))
             setOnClickListener {
                 domainRepo.clearUserDomain()
                 domainEdit.setText(domainRepo.currentDomain())
-                statusText.text = domainRepo.getStatus().lastMessage
+                renderDomainStatus()
             }
         }
-        content?.let { ll ->
-            val insertAt = ll.indexOfChild(findViewById(R.id.settingsCancel)).coerceAtLeast(0)
-            ll.addView(domainTitle, insertAt)
-            ll.addView(domainHint, insertAt + 1)
-            ll.addView(statusText, insertAt + 2)
-            ll.addView(domainEdit, insertAt + 3)
-            ll.addView(applyDomainBtn, insertAt + 4)
-            ll.addView(clearDomainBtn, insertAt + 5)
+        renderDomainStatus()
+
+        if (card != null && insertAt >= 0) {
+            val section = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(domainTitle)
+                addView(domainHint, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) })
+                addView(statusText, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) })
+                addView(domainEdit, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(44)
+                ).apply { topMargin = dp(8) })
+                addView(applyDomainBtn, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(44)
+                ).apply { topMargin = dp(10) })
+                addView(clearDomainBtn, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(42)
+                ).apply { topMargin = dp(8) })
+            }
+            card.addView(section, insertAt, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(18) })
         }
 
         findViewById<Button>(R.id.settingsCancel).setOnClickListener { dismiss() }
@@ -273,10 +309,15 @@ class SettingsDialog(
             SettingsStore.setSitePointerMode(context, navPointer)
             SettingsStore.setCastAppId(context, castAppIdEdit.text.toString())
             if (com.scviewer.fire.BuildConfig.DEBUG) SettingsStore.setCastFake(context, fakeValue)
-            // Apply domain field on Save as well.
+            // Apply domain field on Save as well; un dominio non valido
+            // annulla il salvataggio così l'utente lo corregge.
             val rawDomain = domainEdit.text?.toString().orEmpty().trim()
-            if (rawDomain.isNotBlank() && rawDomain != (status.userUrl ?: status.activeUrl)) {
-                domainRepo.setUserDomain(rawDomain)
+            val currentDomain = domainRepo.getStatus().let { it.userUrl ?: it.activeUrl }
+            if (rawDomain.isNotBlank() && rawDomain != currentDomain) {
+                if (!domainRepo.setUserDomain(rawDomain)) {
+                    Toast.makeText(context, R.string.domain_user_invalid, Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
             }
             onSaved.invoke(modeChanged)
             Toast.makeText(
