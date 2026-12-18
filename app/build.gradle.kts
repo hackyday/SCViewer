@@ -1,8 +1,18 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val posthogApiKey: String = localProps.getProperty("POSTHOG_API_KEY")
+    ?: System.getenv("POSTHOG_API_KEY")
+    ?: ""
 
 android {
     namespace = "com.scviewer.fire"
@@ -27,8 +37,10 @@ android {
         applicationId = "com.scviewer.fire"
         minSdk = 24          // Fire TV Stick Lite / 4K and most sticks still in use
         targetSdk = 34
-        versionCode = 24     // v1.10.4 offline downloads
-        versionName = "1.10.4"
+        versionCode = 25     // v1.10.5 anonymous telemetry (PostHog)
+        versionName = "1.10.5"
+
+        buildConfigField("String", "POSTHOG_API_KEY", "\"$posthogApiKey\"")
 
         // In case the user is on a non-UI build, but Fire TV always has Leanback.
         vectorDrawables { useSupportLibrary = true }

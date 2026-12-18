@@ -27,6 +27,9 @@ class App : Application(), Configuration.Provider {
         // stato persistito anche se l'Activity non è ancora partita.
         com.scviewer.fire.download.DownloadManager.init(this)
 
+        // Telemetria anonima PostHog (no-op se POSTHOG_API_KEY non configurata).
+        com.scviewer.fire.work.TelemetryManager.init(this)
+
         // Install a global uncaught-exception handler so any crash leaves a
         // readable breadcrumb in logcat (tag SCViewer-Crash). The handler
         // re-throws to the default JVM behaviour after logging.
