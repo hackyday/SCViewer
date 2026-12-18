@@ -28,18 +28,13 @@ import kotlinx.coroutines.launch
  *    "available_tag"/"available_at") torna a ogni avvio, senza rete e senza
  *    gate — il gate 12h su "last_check" (condiviso fra le due activity: un
  *    check in una modalità copre anche l'altra) limita SOLO la fetch GET
- *    GitHub /releases?per_page=30. CANALI: ogni form factor (DeviceProfile:
- *    phone = touchscreen senza leanback, tv altrimenti) vede SOLO le release
- *    col proprio prefisso di tag — "phone-vX.Y.Z" / "tv-vX.Y.Z", numerazioni
- *    completamente indipendenti; le release legacy senza prefisso (v1.3–v1.9)
- *    non appartengono a nessun canale e non sono più proposte. Le release dei
- *    canali si pubblicano marcate PRERELEASE: /releases/latest le esclude, così
- *    anche i client VECCHI (che ancora leggono /releases/latest) non vedono
- *    mai il ramo dell'altro device. Confronto semantico dei tag — solo
- *    versioni PIÙ NUOVE (una beta con tag superiore non deve "aggiornare"
- *    v1.5.6). Motivo: Cancel nell'installer di sistema (Fire TV reale) — senza
- *    proposta persistita il gate silenziava l'app per 12 ore e l'utente
- *    percepiva "non rifà mai più l'update";
+ *    GitHub /releases/latest. Canale unico per TV e telefono: entrambi usano
+ *    lo stesso APK, quindi leggono direttamente l'ultima release pubblicata
+ *    su GitHub (/releases/latest) senza filtri per tag/canale. Confronto
+ *    semantico dei tag — solo versioni PIÙ NUOVE (una beta con tag superiore
+ *    non deve "aggiornare" v1.5.6). Motivo: Cancel nell'installer di sistema
+ *    (Fire TV reale) — senza proposta persistita il gate silenziava l'app
+ *    per 12 ore e l'utente percepiva "non rifà mai più l'update";
  *  - showChip: chip nativo stile bg_sctv_chip, NON focusabile (si usa solo
  *    col cursore, come tutti i chip nativi — B16), cliccabile → download;
  *  - startAutoUpdate: download in cacheDir (update-<tag>.apk), verifica
@@ -122,18 +117,9 @@ object UpdateManager {
             // 2) Gate 12h: solo la fetch di rete GitHub, mai la proposta sopra.
             val last = prefs.getLong("last_check", 0L)
             if (System.currentTimeMillis() - last < CHECK_INTERVAL_MS) return@launch
-            // CANALI DI RILASCIO (phone/tv): ogni form factor vede SOLO le
-            // release col proprio prefisso di tag — "phone-vX.Y.Z" e
-            // "tv-vX.Y.Z", versioni completamente indipendenti fra i canali.
-            // La fetch è unica (/releases?per_page=30), il filtro è il
-            // prefisso; il download usa il tag completo (URL canonica
-            // releases/download/<tag>/app-release.apk, idente per tutti).
-            // Regola di pubblicazione: l'asset DEVE chiamarsi
-            // app-release.apk e i tag di un canale crescono sempre
-            // (phone-v1.10.1 dopo phone-v1.10.0, ecc.).
-            val channel = if (com.scviewer.fire.cast.DeviceProfile.isPhone(activity))
-                CHANNEL_PHONE else CHANNEL_TV
-            val latest = fetchNewestChannelRelease(channel, current)
+            // Canale unico (TV e telefono condividono lo stesso APK): legge
+            // direttamente l'ultima release su GitHub (/releases/latest).
+            val latest = fetchLatestRelease()
             if (latest.isNullOrBlank()) return@launch
             // Il gate si aggiorna ad ogni fetch RIUSCITO (anche se la release
             // corrente è già la più recente): stessa semantica di MainActivity.
@@ -175,39 +161,22 @@ object UpdateManager {
             (it.getOrNull(2)?.filter { c -> c.isDigit() }?.toLongOrNull() ?: 0L)
         }
 
-    /** Canali di rilascio (prefisso dei tag su GitHub). */
-    private const val CHANNEL_PHONE = "phone"
-    private const val CHANNEL_TV = "tv"
-
-    /** GET /releases?per_page=30 e filtro sul CANALE [channel]: ritorna il
-     *  TAG COMPLETO ("phone-vX.Y.Z" / "tv-vX.Y.Z") della release più nuova
-     *  di quella installata [current] ("vX.Y.Z"), null se nessuna lo è o la
-     *  fetch fallisce. Le due liste di canali sono indipendenti: un canale
-     *  non vede MAI i tag dell'altro (né i legacy senza prefisso, v1.3–v1.9).
+    /** GET /releases/latest: ritorna il tag_name della release più nuova su
+     *  GitHub (canale unico per TV e telefono), null se la fetch fallisce.
      *  Il download usa il tag completo: releases/download/<tag>/app-release.apk. */
-    private fun fetchNewestChannelRelease(channel: String, current: String): String? {
+    private fun fetchLatestRelease(): String? {
         return runCatching {
             val client = okhttp3.OkHttpClient.Builder()
                 .callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build()
             client.newCall(
                 okhttp3.Request.Builder()
-                    .url("https://api.github.com/repos/hackyday/SCViewer/releases?per_page=30")
+                    .url("https://api.github.com/repos/hackyday/SCViewer/releases/latest")
                     .header("Accept", "application/vnd.github+json")
                     .build()
             ).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string() ?: return@use null
-                val arr = org.json.JSONArray(body)
-                val prefix = "$channel-"
-                var best: String? = null
-                for (i in 0 until arr.length()) {
-                    val tag = arr.optJSONObject(i)?.optString("tag_name") ?: continue
-                    if (!tag.startsWith(prefix)) continue
-                    val version = tag.substringAfter(prefix)
-                    if (!isVersionNewer(version, current)) continue
-                    if (best == null || numsOf(version) > numsOf(best.substringAfter(prefix))) best = tag
-                }
-                best
+                org.json.JSONObject(body).optString("tag_name").ifBlank { null }
             }
         }.getOrNull()
     }
