@@ -48,6 +48,7 @@ class OfflinePlayerActivity : Activity() {
 
     private lateinit var tapLayer: View
     private lateinit var topBar: View
+    private lateinit var titleBlock: View
     private lateinit var bottomBar: View
     private lateinit var backBtn: TextView
     private lateinit var titleView: TextView
@@ -122,6 +123,7 @@ class OfflinePlayerActivity : Activity() {
     private fun bindViews() {
         tapLayer = findViewById(R.id.offlineTapLayer)
         topBar = findViewById(R.id.offlineTopBar)
+        titleBlock = findViewById(R.id.offlineTitleBlock)
         bottomBar = findViewById(R.id.offlineBottomBar)
         backBtn = findViewById(R.id.offlineBack)
         titleView = findViewById(R.id.offlineTitle)
@@ -269,6 +271,7 @@ class OfflinePlayerActivity : Activity() {
     private fun showControls() {
         controlsVisible = true
         topBar.visibility = View.VISIBLE
+        titleBlock.visibility = View.VISIBLE
         bottomBar.visibility = View.VISIBLE
         if (!isPhone && !focusOrder.contains(currentFocus())) {
             focusOrder.getOrNull(focusIdx)?.requestFocus()
@@ -279,6 +282,7 @@ class OfflinePlayerActivity : Activity() {
     private fun hideControls() {
         controlsVisible = false
         topBar.visibility = View.GONE
+        titleBlock.visibility = View.GONE
         bottomBar.visibility = View.GONE
         currentFocus()?.clearFocus()
     }

@@ -37,8 +37,8 @@ android {
         applicationId = "com.scviewer.fire"
         minSdk = 24          // Fire TV Stick Lite / 4K and most sticks still in use
         targetSdk = 34
-        versionCode = 25     // v1.10.5 anonymous telemetry (PostHog)
-        versionName = "1.10.5"
+        versionCode = 26     // v1.10.6 offline player: titolo nascosto con i controlli
+        versionName = "1.10.6"
 
         buildConfigField("String", "POSTHOG_API_KEY", "\"$posthogApiKey\"")
 

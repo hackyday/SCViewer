@@ -90,6 +90,7 @@ class PlayerActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
 
     private lateinit var topBar: View
+    private lateinit var titleBlock: View
     private lateinit var bottomBar: View
     private lateinit var backBtn: TextView
     private lateinit var titleView: TextView
@@ -313,6 +314,7 @@ class PlayerActivity : Activity() {
             com.scviewer.fire.download.DownloadService.start(this)
         }
         topBar = findViewById(R.id.playerTopBar)
+        titleBlock = findViewById(R.id.playerTitleBlock)
         bottomBar = findViewById(R.id.playerBottomBar)
         backBtn = findViewById(R.id.playerBack)
         titleView = findViewById(R.id.playerTitle)
@@ -1612,6 +1614,7 @@ class PlayerActivity : Activity() {
     private fun showControls() {
         controlsVisible = true
         topBar.visibility = View.VISIBLE
+        titleBlock.visibility = View.VISIBLE
         bottomBar.visibility = View.VISIBLE
         if (skipAvailable) skipBtn.visibility = View.VISIBLE
         // l'ordine di fuoco cambia con la visibilità: riallinea l'indice
@@ -1625,6 +1628,7 @@ class PlayerActivity : Activity() {
     private fun hideControls() {
         controlsVisible = false
         topBar.visibility = View.GONE
+        titleBlock.visibility = View.GONE
         bottomBar.visibility = View.GONE
         if (!skipAvailable) skipBtn.visibility = View.GONE
         nextCard.visibility = View.GONE
