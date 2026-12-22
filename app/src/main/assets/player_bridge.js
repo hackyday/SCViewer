@@ -130,12 +130,10 @@
     snapshot: function () { return JSON.stringify(snap()); }
   };
 
-  // contain, non fill (nogui usa stretching:fill). A document start
-  // document.head può non esistere ancora: fallback su documentElement
-  // (stesso schema di early_hide.js).
+  // cover: riempie lo schermo su telefoni alti (niente barre nere sopra/sotto).
   try {
     var st = document.createElement('style');
-    st.textContent = '.jw-video{object-fit:contain !important;} .jw-reset{color:inherit;}';
+    st.textContent = '.jw-video{object-fit:cover !important;} .jw-reset{color:inherit;}';
     (document.head || document.documentElement).appendChild(st);
   } catch (e) { /* no-op */ }
 })();

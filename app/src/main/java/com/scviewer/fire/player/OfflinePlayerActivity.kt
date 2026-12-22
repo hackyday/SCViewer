@@ -140,6 +140,7 @@ class OfflinePlayerActivity : Activity() {
 
     private fun setupPlayer(item: DownloadEntry, master: File) {
         val view = findViewById<PlayerView>(R.id.offlinePlayerView)
+        view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
         val exo = ExoPlayer.Builder(this).build()
         player = exo
         view.player = exo
