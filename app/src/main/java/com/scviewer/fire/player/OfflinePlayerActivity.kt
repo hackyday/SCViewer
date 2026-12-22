@@ -10,6 +10,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -21,6 +22,9 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.ui.PlayerView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.scviewer.fire.R
 import com.scviewer.fire.data.ProgressStore
 import com.scviewer.fire.data.WatchProgress
@@ -97,6 +101,8 @@ class OfflinePlayerActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_offline_player)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (isPhone) applyImmersive()
         DownloadManager.init(applicationContext)
 
         bindViews()
@@ -440,6 +446,23 @@ class OfflinePlayerActivity : Activity() {
         player?.release()
         player = null
         super.onDestroy()
+    }
+
+
+    /** Immersive sticky (solo telefono): barre di sistema via durante il
+     *  film, riappaiono con lo swipe dal bordo. Su TV non fa nulla. */
+    private fun applyImmersive() {
+        if (!isPhone) return
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersive()
     }
 
     companion object {
