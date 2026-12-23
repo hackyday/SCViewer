@@ -207,7 +207,8 @@ class MainActivity : AppCompatActivity(), SCWebViewClient.PageListener {
                     dst.parentFile?.mkdirs()
                     dst.outputStream().use { out -> resp.body!!.byteStream().copyTo(out) }
                     dst.length() > 100_000L &&
-                        dst.inputStream().use { ins -> ins.read() == 'P'.code && ins.read() == 'K'.code }
+                        dst.inputStream().use { ins -> ins.read() == 'P'.code && ins.read() == 'K'.code } &&
+                        com.scviewer.fire.work.UpdateVerifier.isTrusted(applicationContext, dst)
                 }
             }.getOrDefault(false)
             autoUpdateRunning = false

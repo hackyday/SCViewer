@@ -56,16 +56,19 @@ class ProgressStore private constructor(context: Context) {
         }.onFailure { Log.w(TAG, "progress save failed", it) }
     }
 
+    @Synchronized
     fun all(profileId: String = DEFAULT_PROFILE_ID): Map<Int, WatchProgress> =
         runCatching {
             loadBuckets()[sanitizeProfileId(profileId)] ?: emptyMap()
         }.getOrDefault(emptyMap())
 
+    @Synchronized
     fun get(titleId: Int, profileId: String = DEFAULT_PROFILE_ID): WatchProgress? =
         all(profileId)[titleId]
 
     /** Insert or update, then trim to the most recent [MAX] entries
      *  (limite PER BUCKET, invariato). */
+    @Synchronized
     fun save(p: WatchProgress, profileId: String = DEFAULT_PROFILE_ID) {
         val key = sanitizeProfileId(profileId)
         val buckets = loadBuckets()
@@ -82,6 +85,7 @@ class ProgressStore private constructor(context: Context) {
         persistBuckets(buckets)
     }
 
+    @Synchronized
     fun remove(titleId: Int, profileId: String = DEFAULT_PROFILE_ID) {
         val key = sanitizeProfileId(profileId)
         val buckets = loadBuckets()

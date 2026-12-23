@@ -32,7 +32,7 @@
         android:supportsRtl="true"
         android:banner="@drawable/banner"
         android:theme="@style/Theme.SCViewer"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
         tools:targetApi="33">
 
         <!-- Router del launcher (M1): decide fra SCtv e sito senza flash.

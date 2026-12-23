@@ -157,9 +157,8 @@ class SCWebViewClient(
         handler: SslErrorHandler?,
         error: SslError?
     ) {
-        // streamingcommunity occasionally rotates self-signed certs during the
-        // first few hours after a domain switch. We accept to keep the UX smooth.
-        handler?.proceed()
+        // Certificato non valido: interrompi sempre il caricamento.
+        handler?.cancel()
     }
 
     override fun onReceivedError(

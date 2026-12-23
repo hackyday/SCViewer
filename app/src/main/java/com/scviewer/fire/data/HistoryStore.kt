@@ -53,6 +53,7 @@ class HistoryStore private constructor(context: Context) {
         prefs.edit { putString(KEY, json.encodeToString(bucketSerializer, buckets)) }
     }
 
+    @Synchronized
     fun all(profileId: String = DEFAULT_PROFILE_ID): List<HistoryEntry> {
         val key = sanitizeProfileId(profileId)
         val buckets = loadBuckets()
@@ -69,6 +70,7 @@ class HistoryStore private constructor(context: Context) {
         return list
     }
 
+    @Synchronized
     fun add(
         url: String,
         title: String,
@@ -90,6 +92,7 @@ class HistoryStore private constructor(context: Context) {
 
     /** Svuota SOLO il bucket del profilo (le cronologie degli altri profili
      *  restano al loro posto). */
+    @Synchronized
     fun clear(profileId: String = DEFAULT_PROFILE_ID) {
         val key = sanitizeProfileId(profileId)
         val buckets = loadBuckets()

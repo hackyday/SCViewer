@@ -33,6 +33,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.scviewer.fire.cast.DeviceProfile
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -1600,6 +1601,33 @@ class PlayerActivity : Activity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::web.isInitialized) web.onResume()
+    }
+
+    override fun onStop() {
+        // Niente audio in background dopo HOME o cambio app.
+        if (::web.isInitialized) {
+            if (::jsBridge.isInitialized) jsBridge.requestPause()
+            web.evaluateJavascript(
+                "document.querySelectorAll('video').forEach(function(v){v.pause()})", null
+            )
+            web.onPause()
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        scope.cancel()
+        if (::web.isInitialized) {
+            (web.parent as? android.view.ViewGroup)?.removeView(web)
+            web.destroy()
+        }
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

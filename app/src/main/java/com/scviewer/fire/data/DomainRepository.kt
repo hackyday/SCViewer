@@ -376,9 +376,8 @@ class DomainRepository private constructor(
         fun normalize(raw: String): String {
             var s = raw.trim()
             if (s.isEmpty()) return ""
-            if (!s.startsWith("http://") && !s.startsWith("https://")) {
-                s = "https://$s"
-            }
+            // Sempre HTTPS: un eventuale schema http:// viene promosso.
+            s = "https://" + s.replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
             if (!s.endsWith("/")) s = "$s/"
             return s
         }
@@ -392,7 +391,7 @@ class DomainRepository private constructor(
         }
 
         fun looksLikeDomain(url: String): Boolean {
-            if (!url.startsWith("https://") && !url.startsWith("http://")) return false
+            if (!url.startsWith("https://")) return false
             val host = hostOf(url)
             return host.contains('.') && host.length >= 4
         }

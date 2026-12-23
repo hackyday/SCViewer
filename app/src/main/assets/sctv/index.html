@@ -962,12 +962,19 @@
       { id: 'violet', bg: 'from-violet-600 to-fuchsia-950', label: 'Violet' },
     ];
 
+    /** Escape di ogni dato non costante inserito via innerHTML (testo e attributi). */
+    function esc(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
     function renderAvatarMark(name, isKids = false) {
       if (isKids) {
         return `<span class="font-display text-2xl sm:text-3xl tracking-wider text-white">KIDS</span>`;
       }
       const initials = (name || 'SC').trim().slice(0, 2).toUpperCase();
-      return `<span class="font-display text-4xl sm:text-5xl tracking-wider text-white">${initials}</span>`;
+      return `<span class="font-display text-4xl sm:text-5xl tracking-wider text-white">${esc(initials)}</span>`;
     }
 
     const state = {
@@ -1156,14 +1163,14 @@
       if (source) infoBits.push('fonte: ' + source);
       if (userDom) infoBits.push('manuale: ' + userDom.replace(/^https?:\/\//, '').replace(/\/$/, ''));
       if (upstream) infoBits.push('GitHub: ' + upstream.replace(/^https?:\/\//, '').replace(/\/$/, ''));
-      const infoLine = infoBits.length ? `<p class="text-xs text-zinc-500 mb-4">${infoBits.join(' · ')}</p>` : '';
-      const statusLine = statusMsg ? `<p class="text-xs text-amber-400/90 mb-4">${statusMsg}</p>` : '';
+      const infoLine = infoBits.length ? `<p class="text-xs text-zinc-500 mb-4">${esc(infoBits.join(' · '))}</p>` : '';
+      const statusLine = statusMsg ? `<p class="text-xs text-amber-400/90 mb-4">${esc(statusMsg)}</p>` : '';
       const domainBlock = `
         <div class="mt-6 text-left">
           <label class="block text-xs text-zinc-400 mb-2">Inserisci un dominio funzionante</label>
           <input id="domain-input" type="text" inputmode="url" autocomplete="off"
             placeholder="https://streamingcommunityz.eat/"
-            value="${userDom || active || ''}"
+            value="${esc(userDom || active || '')}"
             class="tv-focusable w-full px-4 py-3 rounded-xl bg-black/40 border border-white/15 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-[#E50914]" />
           <p class="text-[11px] text-zinc-500 mt-2">Quando il dominio ufficiale (GitHub) torna disponibile l'app ci ripassa automaticamente.</p>
           <button onclick="submitUserDomain()" class="tv-focusable mt-3 w-full px-6 py-3 rounded-xl bg-zinc-100 hover:bg-white text-black font-bold text-sm">Usa questo dominio</button>
@@ -1172,7 +1179,7 @@
         <div class="pt-24 px-6 sm:px-10 max-w-2xl mx-auto text-center">
           <div class="bg-[#18181B] border border-white/10 rounded-2xl p-10 shadow-xl">
             <h2 class="text-2xl font-bold mb-2">Connessione al sito…</h2>
-            <p class="text-sm text-zinc-400 mb-3">${msg || 'Errore di connessione'}</p>
+            <p class="text-sm text-zinc-400 mb-3">${esc(msg || 'Errore di connessione')}</p>
             ${statusLine}
             ${infoLine}
             <div class="flex flex-col sm:flex-row gap-3 justify-center">
@@ -1240,7 +1247,7 @@
               </div>
             ` : ''}
           </div>
-          <span class="text-zinc-400 group-hover:text-white font-semibold text-base sm:text-lg transition">${p.name}</span>
+          <span class="text-zinc-400 group-hover:text-white font-semibold text-base sm:text-lg transition">${esc(p.name)}</span>
         </button>
       `).join('');
 
@@ -1616,8 +1623,8 @@
             class="tv-focusable relative z-10 w-36 sm:w-44 md:w-48 aspect-[2/3] rounded-xl overflow-hidden bg-sctv-card cursor-pointer border border-white/10 shadow-xl">
 
             ${item.posterUrl
-              ? `<img src="${item.posterUrl}" alt="${item.title}" loading="lazy" decoding="async" class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" />`
-              : `<div class="w-full h-full bg-zinc-900 flex items-center justify-center p-4 text-center font-display text-2xl text-zinc-300">${item.title}</div>`
+              ? `<img src="${esc(item.posterUrl)}" alt="${esc(item.title)}" loading="lazy" decoding="async" class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" />`
+              : `<div class="w-full h-full bg-zinc-900 flex items-center justify-center p-4 text-center font-display text-2xl text-zinc-300">${esc(item.title)}</div>`
             }
 
             <div class="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
@@ -1643,13 +1650,13 @@
               ${item.match ? `<div class="text-[11px] font-bold text-emerald-400">${item.match}% Match</div>` : ''}
               <div class="flex items-center gap-1.5 text-[10px] text-zinc-300 mt-0.5">
                 ${item.maturity ? `<span class="border border-zinc-600 px-1 rounded">${item.maturity}</span>` : ''}
-                ${item.durationLabel ? `<span>${item.durationLabel}</span>` : ''}
+                ${item.durationLabel ? `<span>${esc(item.durationLabel)}</span>` : ''}
               </div>
             </div>
 
             ${showProgress ? `
               <div class="absolute bottom-0 inset-x-0 bg-black/85 backdrop-blur-sm px-2.5 py-1.5">
-                <div class="text-[10px] text-zinc-300 font-medium mb-1 truncate">${prog.label}</div>
+                <div class="text-[10px] text-zinc-300 font-medium mb-1 truncate">${esc(prog.label)}</div>
                 <div class="w-full h-1 bg-white/20 rounded-full overflow-hidden">
                   <div class="h-full bg-[#E50914]" style="width: ${Math.round(prog.progress * 100)}%"></div>
                 </div>
@@ -1669,7 +1676,7 @@
         <section class="mb-9 relative group/row">
           <div class="flex items-center justify-between px-6 sm:px-10 mb-3">
             <h2 class="text-lg sm:text-xl font-bold tracking-tight text-zinc-100 flex items-center gap-2.5">
-              <span>${title}</span>
+              <span>${esc(title)}</span>
             </h2>
             <div class="hidden sm:flex items-center gap-1.5">
               <button onclick="scrollRow('${rowId}', -1)" class="w-8 h-8 rounded-lg bg-white/[0.07] hover:bg-white/[0.16] flex items-center justify-center text-zinc-300 transition" aria-label="Scroll left">
@@ -1785,8 +1792,8 @@
       return `
         <div class="pt-32 px-6 sm:px-10 max-w-2xl mx-auto text-center">
           <div class="bg-[#18181B] border border-white/10 rounded-2xl p-12 shadow-xl">
-            <h2 class="text-2xl font-bold mb-2">${title}</h2>
-            <p class="text-sm text-zinc-400">${subtitle}</p>
+            <h2 class="text-2xl font-bold mb-2">${esc(title)}</h2>
+            <p class="text-sm text-zinc-400">${esc(subtitle)}</p>
           </div>
         </div>
       `;
@@ -1798,7 +1805,7 @@
       return `
         <section class="relative w-full h-[68vh] sm:h-[76vh] min-h-[480px] max-h-[780px] overflow-hidden mb-4">
           ${heroItem.backdropUrl
-            ? `<img src="${heroItem.backdropUrl}" alt="${heroItem.title}" class="absolute inset-0 w-full h-full object-cover animate-ken-burns" />`
+            ? `<img src="${esc(heroItem.backdropUrl)}" alt="${esc(heroItem.title)}" class="absolute inset-0 w-full h-full object-cover animate-ken-burns" />`
             : `<div class="absolute inset-0 bg-zinc-950"></div>`
           }
           <div class="hero-vignette-left absolute inset-0"></div>
@@ -1818,19 +1825,19 @@
             </div>
 
             <h1 class="font-display text-5xl sm:text-7xl md:text-8xl tracking-wide leading-[0.95] text-white drop-shadow-2xl mb-4">
-              ${heroItem.title}
+              ${esc(heroItem.title)}
             </h1>
 
             <div class="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm font-semibold mb-4">
               ${heroItem.match ? `<span class="text-emerald-400 font-bold">${heroItem.match}% Match</span>` : ''}
-              ${heroItem.year ? `<span class="text-zinc-300">${heroItem.year}</span>` : ''}
+              ${heroItem.year ? `<span class="text-zinc-300">${esc(heroItem.year)}</span>` : ''}
               ${heroItem.maturity ? `<span class="border border-zinc-600 px-1.5 py-0.5 rounded text-xs text-zinc-200">${heroItem.maturity}</span>` : ''}
-              ${heroItem.durationLabel ? `<span class="text-zinc-300">${heroItem.durationLabel}</span>` : ''}
+              ${heroItem.durationLabel ? `<span class="text-zinc-300">${esc(heroItem.durationLabel)}</span>` : ''}
               ${(heroItem.badges || []).map(b => `<span class="bg-white/10 border border-white/15 px-2 py-0.5 rounded text-[11px] text-zinc-200">${b}</span>`).join('')}
             </div>
 
             <p class="text-zinc-300 text-sm sm:text-base line-clamp-3 leading-relaxed mb-7 max-w-2xl">
-              ${heroItem.synopsis || ''}
+              ${esc(heroItem.synopsis || '')}
             </p>
 
             <div class="flex flex-wrap items-center gap-3.5">
@@ -1886,7 +1893,7 @@
             const top10Movies = pool.filter(i => i.type === 'movie' && i.top10Rank).sort((a, b) => a.top10Rank - b.top10Rank);
             const originals = filteredPool.filter(i => i.isOriginal);
             return `
-              ${renderCarouselRow('row-continue', `Continue Watching for ${state.currentProfile.name}`, continueWatching, { showProgress: true })}
+              ${renderCarouselRow('row-continue', `Continue Watching for ${esc(state.currentProfile.name)}`, continueWatching, { showProgress: true })}
               ${filterType !== 'movie' ? renderCarouselRow('row-top10-tv', 'Top 10 Series Today', top10TV, { isTop10: true }) : ''}
               ${renderCarouselRow('row-all', filterType === 'tv' ? 'All Series' : filterType === 'movie' ? 'All Films' : 'Catalog', filteredPool)}
               ${filterType !== 'tv' ? renderCarouselRow('row-top10-movies', 'Top 10 Films Today', top10Movies, { isTop10: true }) : ''}
@@ -1926,12 +1933,12 @@
                 const reminded = state.reminders.includes(item.id);
                 return `
                   <div class="bg-[#18181B] border border-white/10 rounded-2xl overflow-hidden flex flex-col sm:flex-row shadow-xl">
-                    ${item.backdropUrl ? `<img src="${item.backdropUrl}" alt="${item.title}" loading="lazy" decoding="async" class="sm:w-56 h-44 sm:h-auto object-cover" />` : ''}
+                    ${item.backdropUrl ? `<img src="${esc(item.backdropUrl)}" alt="${esc(item.title)}" loading="lazy" decoding="async" class="sm:w-56 h-44 sm:h-auto object-cover" />` : ''}
                     <div class="p-5 flex flex-col justify-between flex-1">
                       <div>
                         <div class="text-[11px] font-extrabold uppercase tracking-wider text-amber-400 mb-1">${item.releaseDate || 'Coming Soon'}</div>
-                        <h3 class="font-display text-3xl tracking-wide mb-2">${item.title}</h3>
-                        <p class="text-xs text-zinc-400 line-clamp-3 mb-4 leading-relaxed">${item.synopsis || ''}</p>
+                        <h3 class="font-display text-3xl tracking-wide mb-2">${esc(item.title)}</h3>
+                        <p class="text-xs text-zinc-400 line-clamp-3 mb-4 leading-relaxed">${esc(item.synopsis || '')}</p>
                       </div>
                       <div class="flex items-center gap-3">
                         <button onclick="toggleReminder('${item.id}')"
@@ -1978,7 +1985,7 @@
         <div class="pt-24 px-6 sm:px-10 max-w-7xl mx-auto">
           <div class="mb-8">
             <h1 class="text-3xl sm:text-4xl font-extrabold tracking-tight">My List</h1>
-            <p class="text-zinc-400 text-sm mt-1">${saved.length} saved title${saved.length === 1 ? '' : 's'} for ${state.currentProfile.name}</p>
+            <p class="text-zinc-400 text-sm mt-1">${saved.length} saved title${saved.length === 1 ? '' : 's'} for ${esc(state.currentProfile.name)}</p>
           </div>
 
           ${saved.length === 0 ? `
@@ -2114,7 +2121,7 @@
             ${chips.map(g => `
               <button data-genre-id="${g.id}" onclick="selectCategory('${g.id}')"
                 class="tv-focusable px-5 py-2.5 rounded-lg text-xs uppercase tracking-wider font-bold transition ${String(state.selectedGenreId) === String(g.id) ? 'bg-[#E50914] text-white shadow-lg' : 'bg-white/[0.07] text-zinc-300 hover:bg-white/[0.15] hover:text-white'}">
-                ${g.name}
+                ${esc(g.name)}
               </button>
             `).join('')}
           </div>
@@ -2179,7 +2186,7 @@
       if (state.searchPending) {
         return `
           <div class="flex items-center justify-between mb-4">
-            <h2 class="text-xl font-bold tracking-tight">Results for "${state.searchQuery}"</h2>
+            <h2 class="text-xl font-bold tracking-tight">Results for "${esc(state.searchQuery)}"</h2>
           </div>
           <div class="bg-[#18181B] rounded-2xl p-10 border border-white/10 flex items-center gap-4">
             <div class="w-8 h-8 rounded-full border-4 border-white/15 border-t-[#E50914] animate-spin shrink-0"></div>
@@ -2191,13 +2198,13 @@
       return `
         <div class="flex items-center justify-between mb-4">
           <h2 class="text-xl font-bold tracking-tight">
-            ${q ? `Results for "${state.searchQuery}" (${results.length})` : 'Browse Catalog'}
+            ${q ? `Results for "${esc(state.searchQuery)}" (${results.length})` : 'Browse Catalog'}
           </h2>
         </div>
 
         ${results.length === 0 ? `
           <div class="bg-[#18181B] rounded-2xl p-10 text-center border border-white/10">
-            <p class="text-lg font-bold mb-1">${q ? `No matches found for "${state.searchQuery}"` : 'Catalog is empty'}</p>
+            <p class="text-lg font-bold mb-1">${q ? `No matches found for "${esc(state.searchQuery)}"` : 'Catalog is empty'}</p>
             <p class="text-sm text-zinc-400">${q ? 'Try searching for another title, cast member, or genre.' : 'Add items to the catalog to enable search.'}</p>
           </div>
         ` : `
@@ -2218,7 +2225,7 @@
             <div class="lg:col-span-5 bg-[#18181B] border border-white/10 rounded-2xl p-5 h-fit">
               <div class="flex items-center gap-3 bg-black/75 border border-white/15 rounded-xl px-4 py-3 mb-4">
                 <svg class="w-5 h-5 text-zinc-400 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-                <input id="tv-search-input" type="text" value="${state.searchQuery}"
+                <input id="tv-search-input" type="text" value="${esc(state.searchQuery)}"
                   oninput="handleSearchInput(this.value)"
                   placeholder="Titles, genres, or cast"
                   class="bg-transparent text-white font-semibold text-sm w-full focus:outline-none" />
@@ -2344,10 +2351,10 @@
             <div class="bg-[#18181B] border border-white/10 rounded-2xl p-6 flex items-center justify-between">
               <div class="flex items-center gap-4">
                 <div class="w-14 h-14 rounded-xl bg-gradient-to-br ${state.currentProfile.avatarBg} flex items-center justify-center font-display text-2xl tracking-wider text-white">
-                  ${state.currentProfile.isKids ? 'KIDS' : state.currentProfile.name.slice(0, 2).toUpperCase()}
+                  ${state.currentProfile.isKids ? 'KIDS' : esc(state.currentProfile.name.slice(0, 2).toUpperCase())}
                 </div>
                 <div>
-                  <div class="font-bold text-lg">${state.currentProfile.name}</div>
+                  <div class="font-bold text-lg">${esc(state.currentProfile.name)}</div>
                   <div class="text-xs text-zinc-400">${state.currentProfile.isKids ? 'Kids Profile (PG & Below)' : 'Standard Profile'}</div>
                 </div>
               </div>
@@ -2551,10 +2558,10 @@
           ? `<button onclick="cancelDownload('${e.id}')" class="tv-focusable px-4 py-2.5 rounded-xl bg-white/[0.1] border border-white/20 text-sm font-bold hover:bg-white/20 transition">Annulla</button>`
           : `<button onclick="deleteDownload('${e.id}')" class="tv-focusable px-4 py-2.5 rounded-xl bg-white/[0.1] border border-white/20 text-sm font-bold flex items-center gap-2 hover:bg-white/20 transition">${ICONS.trash}<span>Elimina</span></button>`;
       return `<div id="dl-${e.id}" class="flex items-center gap-4 p-4 rounded-2xl bg-white/[0.04] border border-white/10">
-        ${e.posterUrl ? `<img src="${e.posterUrl}" alt="" loading="lazy" class="w-16 aspect-[2/3] object-cover rounded-lg bg-black shrink-0" />` : '<div class="w-16 aspect-[2/3] bg-[#151518] rounded-lg shrink-0"></div>'}
+        ${e.posterUrl ? `<img src="${esc(e.posterUrl)}" alt="" loading="lazy" class="w-16 aspect-[2/3] object-cover rounded-lg bg-black shrink-0" />` : '<div class="w-16 aspect-[2/3] bg-[#151518] rounded-lg shrink-0"></div>'}
         <div class="flex-1 min-w-0">
-          <div class="font-bold text-base truncate">${e.title || ''}</div>
-          <div class="text-xs text-zinc-400 mt-1" data-dl-status>${tag}${e.episodeTitle ? ' · ' + e.episodeTitle : ''}<br>${downloadStatusText(e)}</div>
+          <div class="font-bold text-base truncate">${esc(e.title || '')}</div>
+          <div class="text-xs text-zinc-400 mt-1" data-dl-status>${esc(tag)}${e.episodeTitle ? ' · ' + esc(e.episodeTitle) : ''}<br>${esc(downloadStatusText(e))}</div>
           <div class="h-1 bg-white/15 rounded-full mt-2 overflow-hidden"><i data-dl-bar class="block h-full bg-[#E50914]" style="width:${pct}%"></i></div>
         </div>
         <div class="flex items-center gap-2 shrink-0">${actions}</div>
@@ -2756,7 +2763,7 @@
                   class="tv-focusable flex items-center gap-4 p-3.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] cursor-pointer border border-transparent hover:border-white/15 transition">
                   <div class="text-lg font-bold text-zinc-500 w-7 text-center">${ep.ep}</div>
                   <div class="relative w-32 sm:w-40 aspect-video rounded-lg overflow-hidden shrink-0 bg-black">
-                    ${ep.thumb || item.backdropUrl ? `<img src="${ep.thumb || item.backdropUrl}" alt="${ep.title}" loading="lazy" decoding="async" class="w-full h-full object-cover opacity-85" />` : ''}
+                    ${ep.thumb || item.backdropUrl ? `<img src="${esc(ep.thumb || item.backdropUrl)}" alt="${esc(ep.title)}" loading="lazy" decoding="async" class="w-full h-full object-cover opacity-85" />` : ''}
                     <div class="absolute inset-0 flex items-center justify-center">
                       <span class="w-9 h-9 rounded-full bg-black/75 border border-white/80 flex items-center justify-center text-white">
                         <svg class="w-4 h-4 ml-0.5" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
@@ -2765,10 +2772,10 @@
                   </div>
                   <div class="flex-1 min-w-0">
                     <div class="flex items-center justify-between gap-2 mb-1">
-                      <h4 class="font-bold text-sm sm:text-base truncate">S${ep.season || 1}:E${ep.ep} "${ep.title}"</h4>
-                      <span class="text-xs text-zinc-400 shrink-0">${ep.duration || ''}</span>
+                      <h4 class="font-bold text-sm sm:text-base truncate">S${ep.season || 1}:E${ep.ep} "${esc(ep.title)}"</h4>
+                      <span class="text-xs text-zinc-400 shrink-0">${esc(ep.duration || '')}</span>
                     </div>
-                    <p class="text-xs text-zinc-400 line-clamp-2">${ep.desc || ''}</p>
+                    <p class="text-xs text-zinc-400 line-clamp-2">${esc(ep.desc || '')}</p>
                   </div>
                 </div>
               `).join('')}
@@ -2779,7 +2786,7 @@
 
       document.getElementById('detail-modal-content').innerHTML = `
         <div class="relative h-72 sm:h-96 overflow-hidden">
-          ${item.backdropUrl ? `<img src="${item.backdropUrl}" alt="${item.title}" class="w-full h-full object-cover" />` : '<div class="w-full h-full bg-zinc-950"></div>'}
+          ${item.backdropUrl ? `<img src="${esc(item.backdropUrl)}" alt="${esc(item.title)}" class="w-full h-full object-cover" />` : '<div class="w-full h-full bg-zinc-950"></div>'}
           <div class="absolute inset-0 bg-gradient-to-t from-[#161619] via-[#161619]/45 to-transparent"></div>
 
           <div class="absolute bottom-6 left-6 sm:left-10 right-6">
@@ -2787,7 +2794,7 @@
               ${item.isOriginal ? `<span class="font-display text-xl text-[#E50914] tracking-wider">SCTV</span>` : ''}
               <span class="text-[11px] uppercase tracking-[0.3em] text-zinc-400 font-bold">${item.type === 'tv' ? 'SERIES' : 'FILM'}</span>
             </div>
-            <h2 class="font-display text-4xl sm:text-6xl tracking-wide mb-4">${item.title}</h2>
+            <h2 class="font-display text-4xl sm:text-6xl tracking-wide mb-4">${esc(item.title)}</h2>
 
             <div class="flex flex-wrap items-center gap-3">
               <button onclick="startPlayback('${item.id}')"
@@ -2817,17 +2824,17 @@
             <div class="md:col-span-2">
               <div class="flex flex-wrap items-center gap-2.5 text-sm font-semibold mb-3">
                 ${item.match ? `<span class="text-emerald-400 font-bold">${item.match}% Match</span>` : ''}
-                ${item.year ? `<span>${item.year}</span>` : ''}
+                ${item.year ? `<span>${esc(item.year)}</span>` : ''}
                 ${item.maturity ? `<span class="border border-zinc-600 px-1.5 py-0.5 rounded text-xs">${item.maturity}</span>` : ''}
-                ${item.durationLabel ? `<span>${item.durationLabel}</span>` : ''}
+                ${item.durationLabel ? `<span>${esc(item.durationLabel)}</span>` : ''}
                 ${(item.badges || []).map(b => `<span class="bg-white/10 px-2 py-0.5 rounded text-xs text-zinc-300">${b}</span>`).join('')}
               </div>
-              <p class="text-zinc-300 text-sm sm:text-base leading-relaxed">${item.synopsis || ''}</p>
+              <p class="text-zinc-300 text-sm sm:text-base leading-relaxed">${esc(item.synopsis || '')}</p>
             </div>
 
             <div class="text-xs sm:text-sm space-y-2 text-zinc-300">
-              ${item.cast && item.cast.length ? `<div><span class="text-zinc-500">Cast:</span> ${item.cast.join(', ')}</div>` : ''}
-              ${item.genres && item.genres.length ? `<div><span class="text-zinc-500">Genres:</span> ${item.genres.join(', ')}</div>` : ''}
+              ${item.cast && item.cast.length ? `<div><span class="text-zinc-500">Cast:</span> ${esc(item.cast.join(', '))}</div>` : ''}
+              ${item.genres && item.genres.length ? `<div><span class="text-zinc-500">Genres:</span> ${esc(item.genres.join(', '))}</div>` : ''}
               ${item.creator ? `<div><span class="text-zinc-500">Creator:</span> ${item.creator}</div>` : ''}
             </div>
           </div>
@@ -2840,14 +2847,14 @@
               <div class="grid grid-cols-2 sm:grid-cols-3 gap-4">
                 ${similar.map(sim => `
                   <div onclick="openDetailModal('${sim.id}')" class="tv-focusable bg-[#222226] rounded-xl overflow-hidden cursor-pointer border border-white/10 hover:border-white/30 transition">
-                    ${sim.backdropUrl ? `<img src="${sim.backdropUrl}" alt="${sim.title}" loading="lazy" decoding="async" class="w-full h-28 object-cover" />` : ''}
+                    ${sim.backdropUrl ? `<img src="${esc(sim.backdropUrl)}" alt="${esc(sim.title)}" loading="lazy" decoding="async" class="w-full h-28 object-cover" />` : ''}
                     <div class="p-3.5">
                       <div class="flex items-center justify-between text-xs mb-1">
                         ${sim.match ? `<span class="text-emerald-400 font-bold">${sim.match}% Match</span>` : '<span></span>'}
                         ${sim.maturity ? `<span class="border border-zinc-600 px-1 rounded text-[10px]">${sim.maturity}</span>` : ''}
                       </div>
-                      <div class="font-bold text-sm truncate mb-1">${sim.title}</div>
-                      <p class="text-xs text-zinc-400 line-clamp-2">${sim.synopsis || ''}</p>
+                      <div class="font-bold text-sm truncate mb-1">${esc(sim.title)}</div>
+                      <p class="text-xs text-zinc-400 line-clamp-2">${esc(sim.synopsis || '')}</p>
                     </div>
                   </div>
                 `).join('')}

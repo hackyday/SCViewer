@@ -264,7 +264,8 @@ object UpdateManager {
                     dst.outputStream().use { out -> resp.body!!.byteStream().copyTo(out) }
                     // Sanity check: dimensione plausibile + magic ZIP ("PK").
                     dst.length() > 100_000L &&
-                        dst.inputStream().use { ins -> ins.read() == 'P'.code && ins.read() == 'K'.code }
+                        dst.inputStream().use { ins -> ins.read() == 'P'.code && ins.read() == 'K'.code } &&
+                        com.scviewer.fire.work.UpdateVerifier.isTrusted(activity.applicationContext, dst)
                 }
             }.getOrDefault(false)
             autoUpdateRunning = false

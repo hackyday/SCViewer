@@ -52,6 +52,7 @@ class FavoritesStore private constructor(context: Context) {
         prefs.edit { putString(KEY, json.encodeToString(bucketSerializer, buckets)) }
     }
 
+    @Synchronized
     fun all(profileId: String = DEFAULT_PROFILE_ID): List<Favorite> {
         val key = sanitizeProfileId(profileId)
         val buckets = loadBuckets()
@@ -68,6 +69,7 @@ class FavoritesStore private constructor(context: Context) {
         return list
     }
 
+    @Synchronized
     fun add(
         url: String,
         title: String,
@@ -88,6 +90,7 @@ class FavoritesStore private constructor(context: Context) {
         persistBuckets(buckets)
     }
 
+    @Synchronized
     fun remove(url: String, profileId: String = DEFAULT_PROFILE_ID) {
         val rel = SiteUrl.relativeOf(url) ?: url
         val key = sanitizeProfileId(profileId)
@@ -98,6 +101,7 @@ class FavoritesStore private constructor(context: Context) {
         if (list.size != before) persistBuckets(buckets)
     }
 
+    @Synchronized
     fun contains(url: String, profileId: String = DEFAULT_PROFILE_ID): Boolean {
         val rel = SiteUrl.relativeOf(url) ?: return false
         return all(profileId).any { it.url == rel }
