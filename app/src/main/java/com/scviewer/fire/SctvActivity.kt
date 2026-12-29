@@ -1056,6 +1056,7 @@ class SctvActivity : AppCompatActivity() {
      *  vixcloud del wrapper scade in ~10s. */
     private val resolveClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+        .dns(com.scviewer.fire.network.LocalDohProxy.dns)
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)

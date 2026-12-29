@@ -156,6 +156,7 @@ class MainActivity : AppCompatActivity(), SCWebViewClient.PageListener {
             if (System.currentTimeMillis() - last < 12 * 3600_000L) return@launch
             val latest = runCatching {
                 val client = okhttp3.OkHttpClient.Builder()
+                .dns(com.scviewer.fire.network.LocalDohProxy.dns)
                     .callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build()
                 client.newCall(
                     okhttp3.Request.Builder()
@@ -200,6 +201,7 @@ class MainActivity : AppCompatActivity(), SCWebViewClient.PageListener {
         mainScope.launch(Dispatchers.IO) {
             val ok = runCatching {
                 val client = okhttp3.OkHttpClient.Builder()
+                .dns(com.scviewer.fire.network.LocalDohProxy.dns)
                     .callTimeout(90, java.util.concurrent.TimeUnit.SECONDS).build()
                 client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { resp ->
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")

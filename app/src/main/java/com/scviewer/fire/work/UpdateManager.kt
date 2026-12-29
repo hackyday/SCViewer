@@ -167,6 +167,7 @@ object UpdateManager {
     private fun fetchLatestRelease(): String? {
         return runCatching {
             val client = okhttp3.OkHttpClient.Builder()
+            .dns(com.scviewer.fire.network.LocalDohProxy.dns)
                 .callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build()
             client.newCall(
                 okhttp3.Request.Builder()
@@ -256,6 +257,7 @@ object UpdateManager {
         ioScope.launch {
             val ok = runCatching {
                 val client = okhttp3.OkHttpClient.Builder()
+                .dns(com.scviewer.fire.network.LocalDohProxy.dns)
                     .callTimeout(90, java.util.concurrent.TimeUnit.SECONDS).build()
                 client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { resp ->
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")

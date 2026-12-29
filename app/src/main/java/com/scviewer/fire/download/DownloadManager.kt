@@ -52,6 +52,7 @@ object DownloadManager {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+        .dns(com.scviewer.fire.network.LocalDohProxy.dns)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.MILLISECONDS)

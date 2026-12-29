@@ -53,6 +53,7 @@ object SiteCatalog {
 
     private val client by lazy {
         OkHttpClient.Builder()
+        .dns(com.scviewer.fire.network.LocalDohProxy.dns)
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .build()

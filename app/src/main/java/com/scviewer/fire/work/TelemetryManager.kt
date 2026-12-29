@@ -46,6 +46,7 @@ object TelemetryManager {
 
     private val client by lazy {
         OkHttpClient.Builder()
+        .dns(com.scviewer.fire.network.LocalDohProxy.dns)
             .callTimeout(10, TimeUnit.SECONDS)
             .build()
     }

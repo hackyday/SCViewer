@@ -1812,6 +1812,7 @@ class PlayerActivity : Activity() {
      *  wrapper scade in ~10s. */
     private val embedClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+        .dns(com.scviewer.fire.network.LocalDohProxy.dns)
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -1889,6 +1890,7 @@ class PlayerActivity : Activity() {
      *  pagina del player, non un token). */
     private val embedDocClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+        .dns(com.scviewer.fire.network.LocalDohProxy.dns)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)

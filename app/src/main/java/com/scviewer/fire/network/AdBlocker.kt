@@ -99,6 +99,7 @@ class AdBlocker private constructor(context: Context) {
         android.util.Log.i("AdBlocker", "syncFromGitHub: inizio fetch")
         return runCatching {
             val client = okhttp3.OkHttpClient.Builder()
+            .dns(com.scviewer.fire.network.LocalDohProxy.dns)
                 .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
                 .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                 .build()

@@ -23,6 +23,11 @@ class App : Application(), Configuration.Provider {
         super.onCreate()
         instance = this
 
+        // DNS dell'app via DoH (dns.google) + proxy locale per i WebView:
+        // il traffico dell'app non dipende dal DNS del provider (blocco
+        // AGCOM) e le altre app/le impostazioni del telefono non cambiano.
+        com.scviewer.fire.network.LocalDohProxy.start(this)
+
         // Coda download offline: caricata subito così UI e service vedono lo
         // stato persistito anche se l'Activity non è ancora partita.
         com.scviewer.fire.download.DownloadManager.init(this)
