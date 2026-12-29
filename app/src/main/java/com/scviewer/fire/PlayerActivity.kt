@@ -201,6 +201,9 @@ class PlayerActivity : Activity() {
     /** Embed vixcloud con &nogui=1 (token monouso ~10s): caricato SUBITO in
      *  onCreate con il Referer del sito (403 senza). */
     private var embedUrl = ""
+    /** UA con cui il WebView del player carica l'embed: serve anche al fetch
+     *  OkHttp del documento principale (thread IO, mai web.settings lì). */
+    private var playerUa: String = SCWebViewClient.DESKTOP_UA
     /** Metadati del titolo per i record (ProgressStore/HistoryStore): li
      *  passa SctvActivity dal detail cache — in direct mode non esiste la
      *  watch page che in legacy li esponeva via onPageInfo. */
@@ -447,6 +450,7 @@ class PlayerActivity : Activity() {
                 userAgentString =
                     if (SettingsStore.getAlternateUa(this@PlayerActivity)) SCWebViewClient.ALTERNATE_UA
                     else SCWebViewClient.DESKTOP_UA
+                playerUa = userAgentString
             }
             jsBridge = JsInterface(
                 onSkipIntro = { available -> runOnUiThread {
@@ -517,6 +521,16 @@ class PlayerActivity : Activity() {
                             query.contains("redirect=")
                     if (isLikelyPopunder && !request.isForMainFrame) {
                         return adBlocker.blockedResponse()
+                    }
+                    // PLAYER V2: l'embed vixcloud rifiuta il caricamento come
+                    // documento principale (403 "Per ricevere accesso agli
+                    // embed contattare @Vixsrc_bot" con Sec-Fetch-Dest:
+                    // document). Il documento del player viene quindi chiesto
+                    // via OkHttp, senza Sec-Fetch-*, e consegnato al WebView:
+                    // il player vede la stessa pagina che vedrebbe nell'iframe
+                    // del sito.
+                    if (request.isForMainFrame && isEmbedPlayerHost(host)) {
+                        interceptEmbedDocument(request)?.let { return it }
                     }
                     return super.shouldInterceptRequest(view, request)
                 }
@@ -1800,6 +1814,83 @@ class PlayerActivity : Activity() {
         OkHttpClient.Builder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    /** Host dell'embed del player (vixcloud e affini). */
+    private fun isEmbedPlayerHost(host: String?): Boolean {
+        val h = host?.lowercase() ?: return false
+        return h.contains("vixcloud") || h == "vixsrc.to" || h.endsWith(".vixsrc.to")
+    }
+
+    /**
+     * Documento principale del player embed (thread IO di shouldInterceptRequest).
+     *
+     * Il server vixcloud rifiuta con 403 e il testo "Per ricevere accesso agli
+     * embed contattare @Vixsrc_bot" le richieste che Chromium marca come
+     * navigazione top-level (Sec-Fetch-Dest: document), quindi il main frame
+     * del PlayerActivity non può più puntare direttamente all'embed. Qui la
+     * richiesta è rifatta con OkHttp (stesse cookie/UA/Referer del WebView ma
+     * senza Sec-Fetch-*) e la risposta è restituita al WebView: per il player
+     * è indistinguibile dal documento caricato dentro l'iframe del sito.
+     */
+    private fun interceptEmbedDocument(request: WebResourceRequest): WebResourceResponse? {
+        val url = request.url
+        return try {
+            val cm = CookieManager.getInstance()
+            val referer = request.requestHeaders?.entries
+                ?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+                ?.takeIf { it.isNotBlank() }
+                ?: (DomainHome().trimEnd('/') + "/")
+            val builder = Request.Builder()
+                .url(url.toString())
+                .header("User-Agent", playerUa)
+                .header("Referer", referer)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "it-IT,it;q=0.9,en;q=0.8")
+            cm.getCookie(url.toString())?.takeIf { it.isNotBlank() }?.let { builder.header("Cookie", it) }
+            embedDocClient.newCall(builder.build()).execute().use { resp ->
+                val body = resp.body?.bytes() ?: return null
+                // I cookie del player restano nella sessione del WebView.
+                for (c in resp.headers.values("Set-Cookie")) {
+                    runCatching { cm.setCookie(url.toString(), c) }
+                }
+                val headers = HashMap<String, String>()
+                val skip = setOf(
+                    "content-encoding", "content-length", "transfer-encoding",
+                    "connection", "keep-alive", "set-cookie"
+                )
+                for (i in 0 until resp.headers.size) {
+                    val name = resp.headers.name(i)
+                    if (name.lowercase() in skip) continue
+                    headers[name] = resp.headers.value(i)
+                }
+                val ct = resp.header("Content-Type")?.lowercase().orEmpty()
+                val mime = ct.substringBefore(';').trim().ifBlank { "text/html" }
+                val charset = Regex("charset=([^;\\s]+)").find(ct)
+                    ?.groupValues?.get(1)?.trim('"', '\'') ?: "utf-8"
+                WebResourceResponse(
+                    mime,
+                    charset,
+                    resp.code,
+                    resp.message.ifBlank { if (resp.isSuccessful) "OK" else "Error" },
+                    headers,
+                    java.io.ByteArrayInputStream(body)
+                )
+            }
+        } catch (t: Throwable) {
+            Log.w("Player", "embed document fetch failed: ${t.message}")
+            null
+        }
+    }
+
+    /** Fetch del documento embed dal client nativo (timeout larghi: è la
+     *  pagina del player, non un token). */
+    private val embedDocClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
