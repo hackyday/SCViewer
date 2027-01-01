@@ -38,7 +38,8 @@ class JsInterface(
      *  ({t:'ready'|'time'|'state'|'complete'|'error', ...}). Solo
      *  PlayerActivity in direct mode registra player_bridge.js — per gli
      *  altri chiamanti (MainActivity) resta il default no-op. */
-    private val onPlayerEvent: (String) -> Unit = { _ -> }
+    private val onPlayerEvent: (String) -> Unit = { _ -> },
+    private val onSyncOffsetChanged: (String, Double, String) -> Unit = { _, _, _ -> }
 ) {
 
     private data class Cmd(val text: String, val atMs: Long, val ttlMs: Long)
@@ -125,6 +126,16 @@ class JsInterface(
     @JavascriptInterface
     fun saveSyncOffset(key: String, offsetSec: Double) {
         com.scviewer.fire.network.SyncOffsetStore.put(key, offsetSec)
+    }
+
+    @JavascriptInterface
+    fun getSyncOffsetSource(key: String): String =
+        com.scviewer.fire.network.SyncOffsetStore.sourceFor(key)
+
+    @JavascriptInterface
+    fun setActiveSyncOffset(key: String, offsetSec: Double, source: String) {
+        if (key.isNotBlank() && offsetSec.isFinite() && kotlin.math.abs(offsetSec) <= 15.0)
+            onSyncOffsetChanged.invoke(key, offsetSec, source.take(40))
     }
 
     /** Called by page_inject.js on every "Guarda" click: the page blocks its
