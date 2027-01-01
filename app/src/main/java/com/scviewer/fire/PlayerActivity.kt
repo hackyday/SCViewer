@@ -267,6 +267,13 @@ class PlayerActivity : Activity() {
     private var pendingSeek = 0
     private var resumeSeekArmed = false
 
+    /** Wall-clock dell'ultimo seek emesso verso il player (resume o manuale).
+     *  I report di posizione generati PRIMA di questo istante (e arrivati
+     *  DOPO, per lag) sono STALE — la posizione che portano è vecchia: si
+     *  scartano, altrimenti salvano "torna indietro" nel ProgressStore e
+     *  disturbano la convergenza del resume seek. */
+    private var lastSeekWallAt = 0L
+
     /** Info Inertia dell'ultima navigazione: serve ai salvataggi in onProgress. */
     private var pageInfo: PageInfo? = null
 
@@ -274,6 +281,32 @@ class PlayerActivity : Activity() {
         // In scrub mode il video è in pausa con preview: un seek di resume
         // qui sposterebbe il video sotto la preview (review finding 6).
         if (pendingSeek > 0 && resumeSeekArmed && !scrubActive) playerSeekTo(pendingSeek)
+    }
+
+    /** Desistenza resume seek (15s senza confluenza): runnable NOMINATO così
+     *  può essere rimosso — prima era anonimo e sopravviveva al reload
+     *  (cambio lingua), azzerando pendingSeek GIÀ RI-impostato dal reload. */
+    private val resumeSeekDesist = Runnable {
+        if (pendingSeek > 0) {
+            Log.w("Player", "resume seek non confluito a $pendingSeek — desisto")
+            pendingSeek = 0
+        }
+    }
+
+    /** Annulla il resume seek pendente: SEEK MANUALE (±10, scrub OK) o
+     *  navigazione a un nuovo episodio. Senza questo i retry a 3.5s/8s e il
+     *  ripush di onProgress/onDirectTime (pos < target-20) riportavano il
+     *  video INDIETRO al punto salvato MENTRE l'utente lo sta spostando
+     *  (desync percepito: "si torna indietro da solo"), e il prossimo
+     *  episodio (legacy, loadUrl) ereditava la posizione del precedente.
+     *  resumeSeekArmed va a false: l'arming avviene su evento video attivo;
+     *  per il resume di un reload (cambio lingua) pendingSeek viene
+     *  RI-impostato esplicitamente da reloadWithLang. */
+    private fun cancelPendingResumeSeek() {
+        handler.removeCallbacks(resumeSeekRetry)
+        handler.removeCallbacks(resumeSeekDesist)
+        pendingSeek = 0
+        resumeSeekArmed = false
     }
 
     private val adBlocker by lazy { AdBlocker.get(this) }
@@ -402,11 +435,15 @@ class PlayerActivity : Activity() {
                 // Toggle via ultimo stato noto (gli eventi 'state' correggono
                 // eventuali difformità).
                 directCall(if (playing) "pause()" else "play()")
+                playing = !playing
+                updatePlayIcon()
             } else {
+                // Legacy: NESSUN flip ottimistico — sotto lag il comando può
+                // scadere (TTL) o arrivare doppio: l'icona divergerebbe dal
+                // video per secondi (desync percepito). La verità arriva da
+                // onVideoState (poll dell'agent dentro l'iframe).
                 jsBridge.requestPauseToggle()
             }
-            playing = !playing
-            updatePlayIcon()
             scheduleHide()
         }
         rewBtn.setOnClickListener { seekBy(-10) }
@@ -427,6 +464,7 @@ class PlayerActivity : Activity() {
         skipBtn.setOnClickListener {
             skipAvailable = false
             skipBtn.visibility = View.GONE
+            lastSeekWallAt = System.currentTimeMillis()
             if (directEmbed) directCall("seek(30)") else jsBridge.requestSkipIntro()
         }
         nextPlay.setOnClickListener {
@@ -445,6 +483,11 @@ class PlayerActivity : Activity() {
                     finish()
                 } else {
                     val domain = com.scviewer.fire.data.DomainRepository.get(this).currentDomain()
+                    // NUOVO EPISODIO: il resume seek dell'episodio PRECEDENTE
+                    // non deve attraversare il loadUrl — pendingSeek vivo avrebbe
+                    // riportato il nuovo episodio alla posizione del vecchio
+                    // (retry/ripush su onProgress). Rispetto pulito.
+                    cancelPendingResumeSeek()
                     web.loadUrl(domain.trimEnd('/') + "/it/watch/" +
                         (watchUrl.substringAfterLast("/watch/").substringBefore("?")) +
                         "?e=" + nextEpisodeId)
@@ -498,7 +541,7 @@ class PlayerActivity : Activity() {
                     }
                 } },
                 onPageInfo = { json -> runOnUiThread { onPageInfo(json) } },
-                onProgress = { pos, dur -> runOnUiThread { onProgress(pos, dur) } },
+                onProgress = { pos, dur, ts -> runOnUiThread { onProgress(pos, dur, ts) } },
                 onPlayClicked = { "none" },
                 onPosterFound = { _, _ -> },
                 onCloudflareBlock = { },
@@ -981,8 +1024,15 @@ class PlayerActivity : Activity() {
             Log.i("Player", "cambio lingua lang=$lang pos=$resumePos → $target")
             withContext(Dispatchers.Main) {
                 if (resumePos > 0) {
+                    // Retry/desist del resume VECCHIO non devono sparare sulla
+                    // pagina nuova: si ripuliscono PRIMA di reimpostare il
+                    // pendingSeek per il reload (l'arming riparte su video attivo).
+                    handler.removeCallbacks(resumeSeekRetry)
+                    handler.removeCallbacks(resumeSeekDesist)
                     pendingSeek = resumePos
                     resumeSeekArmed = false
+                } else {
+                    cancelPendingResumeSeek()
                 }
                 web.loadUrl(target, mapOf("Referer" to DomainHome().trimEnd('/') + "/"))
             }
@@ -1079,20 +1129,20 @@ class PlayerActivity : Activity() {
         if (target <= 0 || !resumeSeekArmed) return
         playerSeekTo(target)
         handler.removeCallbacks(resumeSeekRetry)
+        handler.removeCallbacks(resumeSeekDesist)
         handler.postDelayed(resumeSeekRetry, 3500)
         handler.postDelayed(resumeSeekRetry, 8000)
         // Desistenza: se a 15s il seek non è MAI confluito (sito che ignora il
         // comando), si desiste e si torna a salvare la posizione reale del
         // video invece di restare appesi sul target irraggiungibile.
-        handler.postDelayed({
-            if (pendingSeek > 0) {
-                Log.w("Player", "resume seek non confluito a $target — desisto")
-                pendingSeek = 0
-            }
-        }, RESUME_SEEK_DESIST_MS)
+        handler.postDelayed(resumeSeekDesist, RESUME_SEEK_DESIST_MS)
     }
 
-    private fun onProgress(pos: Int, dur: Int) {
+    private fun onProgress(pos: Int, dur: Int, reportAtMs: Long) {
+        // Report STALE (anti-desync): generato PRIMA dell'ultimo seek emesso
+        // e arrivato DOPO per lag del dispositivo — la posizione che porta è
+        // vecchia: scartarlo del tutto (UI, resume seek e salvataggio).
+        if (reportAtMs > 0 && reportAtMs < lastSeekWallAt) return
         posSec = pos; durSec = dur
         scrubber.max = dur.coerceAtLeast(1)
         scrubber.progress = pos
@@ -1169,6 +1219,10 @@ class PlayerActivity : Activity() {
         // doppio tap veloce somma (finding 5).
         if (durSec <= 0) return
         posSec = (posSec + delta).coerceIn(0, (durSec - 1).coerceAtLeast(0))
+        // SEEK MANUALE dell'utente: la sua posizione vince — il resume seek
+        // pendente NON deve più ripushare il punto salvato (retry 3.5s/8s e
+        // ripush onProgress riportavano indietro il video).
+        cancelPendingResumeSeek()
         playerSeekTo(posSec)
     }
 
@@ -1177,6 +1231,7 @@ class PlayerActivity : Activity() {
     /** Seek assoluto: direct → API __sctvPlayer sul frame vixcloud; legacy →
      *  coda comandi di JsInterface (video_agent). */
     private fun playerSeekTo(sec: Int) {
+        lastSeekWallAt = System.currentTimeMillis()
         if (directEmbed) directCall("seek($sec)") else jsBridge.requestSeekTo(sec)
     }
 
@@ -1234,7 +1289,7 @@ class PlayerActivity : Activity() {
                     if (pendingSeek > 0) pushPendingResumeSeek()
                 }
             }
-            "time" -> onDirectTime(ev.optInt("pos"), ev.optInt("dur"))
+            "time" -> onDirectTime(ev.optInt("pos"), ev.optInt("dur"), ev.optLong("ts"))
             "state" -> {
                 playing = ev.optString("state") == "playing"
                 // FIX audio: gli eventi 'state' portano il mute corrente —
@@ -1296,7 +1351,10 @@ class PlayerActivity : Activity() {
      *  Throttle: JW emette 'time' più volte al secondo — UI a ≥1s (legacy
      *  riceve report ogni ~2s), salvataggi a ≥10s (stesso throttle di
      *  video_agent). */
-    private fun onDirectTime(pos: Int, dur: Int) {
+    private fun onDirectTime(pos: Int, dur: Int, eventAtMs: Long) {
+        // Evento STALE (anti-desync): emesso dal bridge PRIMA dell'ultimo
+        // seek e processato DOPO per lag — posizione vecchia, si scarta.
+        if (eventAtMs > 0 && eventAtMs < lastSeekWallAt) return
         posSec = pos; durSec = dur
         // SCRUB MODE: la barra e i tempi mostrano il TARGET della preview —
         // gli eventi 'time' residui (il video è in pausa) non devono
@@ -1386,10 +1444,13 @@ class PlayerActivity : Activity() {
             }
         } else {
             when (code) {
-                KeyEvent.KEYCODE_MEDIA_PLAY ->
-                    if (!playing) { directCall("play()"); playing = true }
-                KeyEvent.KEYCODE_MEDIA_PAUSE ->
-                    if (playing) { directCall("pause()"); playing = false }
+                // PLAY/PAUSE espliciti: SEMPRE passano — sotto lag `playing`
+                // può essere stale (il video è fermo ma l'evento 'state' non è
+                // ancora arrivato): filtrare su stato stale PERDEVA la
+                // pressione e il telecomando sembrava morto. Comandi
+                // ridondanti sono innocui.
+                KeyEvent.KEYCODE_MEDIA_PLAY -> { directCall("play()"); playing = true }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> { directCall("pause()"); playing = false }
                 else -> {
                     directCall(if (playing) "pause()" else "play()")
                     playing = !playing
@@ -1520,6 +1581,10 @@ class PlayerActivity : Activity() {
         val target = scrubTargetSec
         exitScrub()
         posSec = target
+        // SEEK MANUALE (scrub): il target scelto dall'utente vince — annulla
+        // il resume seek pendente prima che i retry lo riportino indietro.
+        cancelPendingResumeSeek()
+        lastSeekWallAt = System.currentTimeMillis()
         directCall("seek($target)")
         directCall("play()")
         playing = true
@@ -1537,7 +1602,10 @@ class PlayerActivity : Activity() {
         val base = scrubBaseSec
         exitScrub()
         // Net-zero: BACK ripristina la posizione PRE-gesto (review finding 3).
-        if (base >= 0) directCall("seek(${base.coerceIn(0, (durSec - 1).coerceAtLeast(0))})")
+        if (base >= 0) {
+            lastSeekWallAt = System.currentTimeMillis()
+            directCall("seek(${base.coerceIn(0, (durSec - 1).coerceAtLeast(0))})")
+        }
         if (wasPlaying) {
             directCall("play()")
             playing = true

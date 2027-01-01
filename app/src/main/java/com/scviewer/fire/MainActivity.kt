@@ -492,7 +492,7 @@ class MainActivity : AppCompatActivity(), SCWebViewClient.PageListener {
                 onAdBlockHit = { host -> adBlocker.addRuntime(host) },
                 onVideoState = { active -> runOnUiThread { onVideoStateChanged(active) } },
                 onPageInfo = { json -> runOnUiThread { onPageInfoChanged(json) } },
-                onProgress = { pos, dur -> runOnUiThread { onVideoProgress(pos, dur) } },
+                onProgress = { pos, dur, _ -> runOnUiThread { onVideoProgress(pos, dur) } },
                 onPosterFound = { tid, url -> runOnUiThread { PosterCache.put(this@MainActivity, tid, url) } },
                 onCloudflareBlock = { runOnUiThread { recoverFromBlock("JS block page") } },
                 onPlayClicked = { tid ->

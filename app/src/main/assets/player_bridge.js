@@ -68,7 +68,9 @@
     try { p.setMute(false); } catch (e) {}            // nogui parte muted
     try {
       p.on('time', function (e) {
-        send({ t: 'time', pos: e.position, dur: p.getDuration() });
+        // ts = wall-clock dell'emissione: il nativo scarta gli eventi generati
+        // prima di un seek (arrivano dopo per lag con la posizione vecchia).
+        send({ t: 'time', pos: e.position, dur: p.getDuration(), ts: Date.now() });
       });
     } catch (e2) {}
     try {
@@ -490,6 +492,15 @@
         if (!v2 || !scAudio.el) return;
         if (scAudio.video !== v2) bindScVideo(v2);
         try {
+          // Wall-clock delta del tick (anti-desync sotto lag): quando il JS
+          // thread è occupato i tick si allungano — la lettura è "vecchia" e
+          // un hard seek a soglia fissa saltava a postazioni sbagliate
+          // (ricorrezioni a raffica). Soglia più alta quando il tick è
+          // ritardato; il nudge soft si allarga un filo.
+          var tickNow = (window.performance && performance.now) ? performance.now() : Date.now();
+          var tickDelta = tickNow - (scAudio.lastTickAt || tickNow);
+          scAudio.lastTickAt = tickNow;
+          var hardSeek = tickDelta > 400 ? 0.45 : 0.25;
           if (!scAudio.ctx && v2.volume !== 0) v2.volume = 0;
           if (scAudio.ctx && scAudio.ctx.state !== 'running') scAudio.ctx.resume().catch(function () {});
           if (v2.paused || v2.ended) {
@@ -507,11 +518,11 @@
           var diff = a.currentTime - desired;
           var targetRate = baseRate;
           if (a.readyState >= 1 && !scAudio.seeking) {
-            if (Math.abs(diff) > 0.25) {
+            if (Math.abs(diff) > hardSeek) {
               seekScAudio(desired);
-            } else if (diff < -0.04) {
+            } else if (diff < -0.05) {
               targetRate = baseRate * 1.05;
-            } else if (diff > 0.04) {
+            } else if (diff > 0.05) {
               targetRate = baseRate * 0.95;
             }
           }
