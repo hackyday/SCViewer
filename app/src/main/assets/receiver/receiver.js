@@ -203,6 +203,7 @@ window.__sctvReceive = function (ev) {
     const d = ev.d || {};
     switch (ev.t) {
       case 'boot':
+        window.__bootReceived = true;   // ferma i retry di tryBoot (vedi AVVIO)
         state.catalog = Array.isArray(d.catalog) ? d.catalog : [];
         state.rows = d.rows || {};
         state.myList = Array.isArray(d.myList) ? d.myList : [];
@@ -580,6 +581,20 @@ setInterval(tickClock, 30_000);
 tickClock();
 
 // Boot: chiedi al telefono il payload completo (come bootReady della WebView).
+// RETRY (anti-blocco): il sender registra la callback del namespace SOLO
+// dentro onSessionStarted — un bootReady spedito PRIMA viene perso e il
+// receiver restava bloccato su "Attendo dati dal telefono…" per sempre
+// (nessun retry, nessun timeout). Retry con backoff crescente finché il
+// boot arriva (flag __bootReceived in __sctvReceive) o si esauriscono i
+// tentativi (~27s totali). Il telefono in più pusha il payload PROATTIVAMENTE
+// a sessione avviata (SctvActivity): doppia ridondanza sullo stesso race.
 startReceiver();
-window.AndroidJs.bootReady();
+let __bootTries = 0;
+function tryBoot() {
+  if (window.__bootReceived) return;
+  window.AndroidJs.bootReady();
+  __bootTries++;
+  if (__bootTries <= 6) setTimeout(tryBoot, 1200 * __bootTries);
+}
+tryBoot();
 setStatus('Attendo dati dal telefono…');

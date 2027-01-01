@@ -191,7 +191,7 @@ class SctvCastController private constructor(private val appCtx: Context) {
         }
         override fun positionSec(): Int {
             val approx = (client.approximateStreamPosition / 1000L).toInt().coerceAtLeast(0)
-            val statusPos = ((client.mediaStatus?.currentTime ?: 0L) / 1000L).toInt().coerceAtLeast(0)
+            val statusPos = ((client.mediaStatus?.streamPosition ?: 0L) / 1000L).toInt().coerceAtLeast(0)
             val base = maxOf(approx, statusPos)
             val floor = seekFloorSec
             return if (floor > base &&
@@ -495,6 +495,10 @@ class SctvCastController private constructor(private val appCtx: Context) {
         }
         override fun onSessionStartFailed(session: CastSession, error: Int) {
             Log.w(TAG, "Cast session start failed: $error")
+            // Errore VISIBILE: prima l'utente vedeva solo "il cast non funziona"
+            // senza alcun segnale (il codice dice receiver non registrato/
+            // non raggiungibile, rete diversa, GMS vecchio...).
+            sessionUiListener?.invoke("failed:$error")
         }
         override fun onSessionResuming(session: CastSession, sessionId: String) {}
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
@@ -610,6 +614,19 @@ class SctvCastController private constructor(private val appCtx: Context) {
             return false
         }
 
+        // -- C2 (cast proxy): il Chromecast NON usa il DoH del telefono e
+        //    alcuni edge vogliono i cookie della sessione — in Italia il DNS
+        //    del router può dirottare i domini vixcloud (blocco AGCOM) e il
+        //    receiver finiva idle/ERROR senza spiegazioni. Il receiver ora
+        //    scarica TUTTO DAL TELEFONO (proxy 0.0.0.0: fetch upstream con
+        //    DoH + cookie + UA desktop, playlist riscritte, CORS aggiunto).
+        //    Fallback: se il proxy non parte, URL diretto (comportamento vecchio).
+        val servedUrl = com.scviewer.fire.network.CastMediaProxy.proxied(
+            appCtx,
+            masterUrl,
+            currentDomain().trimEnd('/') + "/"
+        ) ?: masterUrl
+
         // -- MediaInfo ---------------------------------------------------------
         val metadata = MediaMetadata(
             if (meta.type == "tv") MediaMetadata.MEDIA_TYPE_TV_SHOW else MediaMetadata.MEDIA_TYPE_MOVIE
@@ -622,7 +639,7 @@ class SctvCastController private constructor(private val appCtx: Context) {
                 runCatching { addImage(WebImage(android.net.Uri.parse(meta.poster))) }
             }
         }
-        val mediaInfo = MediaInfo.Builder(masterUrl)
+        val mediaInfo = MediaInfo.Builder(servedUrl)
             .setContentType("application/vnd.apple.mpegurl")
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
             .setMetadata(metadata)
@@ -643,7 +660,7 @@ class SctvCastController private constructor(private val appCtx: Context) {
             // (startPositionSec = resume di ProgressStore, schema PlayerActivity).
             client.load(mediaInfo, true, meta.startPositionSec.coerceAtLeast(0) * 1000L)
             Log.i(TAG, "loadItem → ${meta.title} (${meta.episodeLabel()}) " +
-                "start=${meta.startPositionSec}s master=${masterUrl.substringBefore('&')}")
+                "start=${meta.startPositionSec}s served=${servedUrl.substringBefore('&')}")
             pushSnapshot()
             true
         }.onFailure {
