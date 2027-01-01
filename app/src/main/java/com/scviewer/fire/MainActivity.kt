@@ -145,6 +145,10 @@ class MainActivity : AppCompatActivity(), SCWebViewClient.PageListener {
             runCatching { AdBlocker.get(this@MainActivity).syncFromGitHub() }
         }
         checkForUpdates()
+        // Whats-new: al primo avvio di ogni nuova versione mostra la
+        // descrizione della release GitHub (gate su prefs "scviewer_updates",
+        // condiviso con SctvActivity → nessun doppio popup).
+        com.scviewer.fire.work.ChangelogManager.maybeShow(this)
     }
 
     // -- Updates --------------------------------------------------------------

@@ -196,6 +196,11 @@ class SctvActivity : AppCompatActivity() {
         // aggiornamento già trovato torna a ogni avvio, anche dopo un Cancel
         // nell'installer di sistema. Download/installer via UpdateManager.
         checkUpdates()
+        // Whats-new: al primo avvio di ogni nuova versione mostra la
+        // descrizione della release GitHub (gate su prefs, zero rete se
+        // già visto). Stesso file prefs di UpdateManager → nessun doppio
+        // popup passando fra le due interfacce.
+        com.scviewer.fire.work.ChangelogManager.maybeShow(this)
     }
 
     /** Check aggiornamento (proposta persistita + gate 12h interno solo per
