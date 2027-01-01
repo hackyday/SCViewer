@@ -94,6 +94,7 @@ class PlayerActivity : Activity() {
     private lateinit var titleBlock: View
     private lateinit var bottomBar: View
     private lateinit var backBtn: TextView
+    private lateinit var moreBtn: TextView
     private lateinit var titleView: TextView
     private lateinit var episodeView: TextView
     private lateinit var skipBtn: TextView
@@ -168,6 +169,7 @@ class PlayerActivity : Activity() {
             langBtn,
             // VELOCITÀ: solo telefono+direct (GONE altrove → anello invariato).
             speedBtn.takeIf { ::speedBtn.isInitialized && it.visibility == View.VISIBLE },
+            moreBtn.takeIf { ::moreBtn.isInitialized && it.visibility == View.VISIBLE },
             skipBtn.takeIf { it.visibility == View.VISIBLE },
             nextPlay.takeIf { nextCard.visibility == View.VISIBLE },
             nextCancel.takeIf { nextCard.visibility == View.VISIBLE }
@@ -213,6 +215,9 @@ class PlayerActivity : Activity() {
     private var episodeName = ""
     private var recordSeason = 1
     private var recordEpisode = 1
+    private var currentTmdbId = 0
+    @Volatile private var activeSyncOffsetSec: Double? = null
+    @Volatile private var activeSyncOffsetSource: String = "unknown"
     private var nextEpisodeSeason = 0
     private var nextEpisodeNumber = 0
     /** Throttle UI per gli eventi 'time' di JW (arrivano più volte al
@@ -354,6 +359,7 @@ class PlayerActivity : Activity() {
         titleBlock = findViewById(R.id.playerTitleBlock)
         bottomBar = findViewById(R.id.playerBottomBar)
         backBtn = findViewById(R.id.playerBack)
+        moreBtn = findViewById(R.id.playerMore)
         titleView = findViewById(R.id.playerTitle)
         episodeView = findViewById(R.id.playerEpisode)
         skipBtn = findViewById(R.id.playerSkipIntro)
@@ -400,7 +406,8 @@ class PlayerActivity : Activity() {
         nextEpisodeSeason = intent.getIntExtra("nextEpisodeSeason", 0)
         nextEpisodeNumber = intent.getIntExtra("nextEpisodeNumber", 0)
         // Video 1080p/4K Movy (audio ITA ripreso da StreamingCommunity).
-        val tmdbId = intent.getIntExtra("tmdbId", 0)
+        currentTmdbId = intent.getIntExtra("tmdbId", 0)
+        val tmdbId = currentTmdbId
         val imdbId = intent.getStringExtra("imdbId") ?: ""
         val year = intent.getIntExtra("year", 0)
         val movyFhd = SettingsStore.getMovyFhdEnabled(this)
@@ -418,6 +425,10 @@ class PlayerActivity : Activity() {
             val ep = if (recordType == "tv") "s${recordSeason}e$recordEpisode" else "movie"
             "$tmdbId:$ep"
         } else ""
+        activeSyncOffsetSec = HlsRewriter.syncKey.takeIf { it.isNotBlank() }
+            ?.let { com.scviewer.fire.network.SyncOffsetStore.get(it) }
+        activeSyncOffsetSource = HlsRewriter.syncKey.takeIf { it.isNotBlank() }
+            ?.let { com.scviewer.fire.network.SyncOffsetStore.sourceFor(it) } ?: "unknown"
         if (directEmbed && nextEpisodeNumber > 0) {
             nextCard.findViewById<TextView>(R.id.playerNextTitle).text =
                 "S$nextEpisodeSeason E$nextEpisodeNumber"
@@ -430,6 +441,7 @@ class PlayerActivity : Activity() {
         }
 
         backBtn.setOnClickListener { finish() }
+        moreBtn.setOnClickListener { showMoreMenu() }
         playBtn.setOnClickListener {
             if (directEmbed) {
                 // Toggle via ultimo stato noto (gli eventi 'state' correggono
@@ -548,7 +560,15 @@ class PlayerActivity : Activity() {
                 // PLAYER V2: eventi del bridge JW (ready/time/state/complete/
                 // error). In legacy mode non arriva MAI (player_bridge non è
                 // registrato): l'handler esce subito su !directEmbed.
-                onPlayerEvent = { json -> runOnUiThread { onPlayerEvent(json) } }
+                onPlayerEvent = { json -> runOnUiThread { onPlayerEvent(json) } },
+                onSyncOffsetChanged = { key, offset, source ->
+                    runOnUiThread {
+                        if (key == HlsRewriter.syncKey) {
+                            activeSyncOffsetSec = offset
+                            activeSyncOffsetSource = source
+                        }
+                    }
+                }
             )
             web.addJavascriptInterface(jsBridge, "AndroidJs")
             web.webChromeClient = object : WebChromeClient() {
@@ -859,6 +879,36 @@ class PlayerActivity : Activity() {
      *  dal snapshot JW corrente — nessun reload (la master playlist è già
      *  caricata, le tracce si commutano via API JW). Legacy: dialog reload
      *  col parametro lang dell'embed (comportamento M4b invariato). */
+    private fun showMoreMenu() {
+        PopupMenu(this, moreBtn).apply {
+            menu.add("Segnala audio fuori sincrono").setOnMenuItemClickListener {
+                val syncKey = HlsRewriter.syncKey.ifBlank {
+                    com.scviewer.fire.network.SyncOffsetStore.keyFor(
+                        currentTmdbId, recordType == "tv", recordSeason, recordEpisode
+                    )
+                }
+                val offset = activeSyncOffsetSec
+                val sent = com.scviewer.fire.work.TelemetryManager.reportAudioOutOfSync(
+                    context = this@PlayerActivity,
+                    titleId = titleId,
+                    tmdbId = currentTmdbId,
+                    title = titleText,
+                    mediaType = recordType.ifBlank { "unknown" },
+                    season = recordSeason,
+                    episode = recordEpisode,
+                    syncKey = syncKey,
+                    offsetUsedSec = offset,
+                    offsetSource = if (offset == null) "unknown" else activeSyncOffsetSource
+                )
+                Toast.makeText(this@PlayerActivity,
+                    if (sent) "Segnalazione inviata" else "PostHog non configurato in questa build",
+                    Toast.LENGTH_LONG).show()
+                true
+            }
+            show()
+        }
+    }
+
     private fun showLanguageDialog() {
         if (directEmbed) {
             showLiveLanguageDialog()
