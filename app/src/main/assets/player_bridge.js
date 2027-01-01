@@ -272,7 +272,7 @@
       var nRaw = (typeof AndroidJs !== 'undefined' && AndroidJs.getSyncOffset) ? AndroidJs.getSyncOffset(key) : '';
       if (nRaw !== null && nRaw !== '') {
         var nVal = parseFloat(nRaw);
-        if (isFinite(nVal) && Math.abs(nVal) <= 15 && Math.abs(nVal) > 0.001) {
+        if (isFinite(nVal) && Math.abs(nVal) <= 15) {
           scAudio.offset = nVal;
           scAudio.offsetKnown = true;
           var source = 'native_cache';
