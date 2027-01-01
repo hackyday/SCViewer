@@ -29,6 +29,8 @@ class DomainRefreshWorker(
     override suspend fun doWork(): Result {
         return try {
             DomainRepository.get(applicationContext).refreshOnline()
+            // Verified audio-offset catalogue: same GitHub refresh cadence.
+            runCatching { com.scviewer.fire.network.AudioOffsetCatalog.refreshOnline() }
             // Blocklist annunci: stessa cadenza, fallback silenzioso.
             runCatching { AdBlocker.get(applicationContext).syncFromGitHub() }
             Result.success()
