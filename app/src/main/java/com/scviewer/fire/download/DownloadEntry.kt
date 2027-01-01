@@ -35,7 +35,16 @@ data class DownloadEntry(
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
     /** Master HLS risolta (token ~60gg). Vuota finché non viene risolta. */
-    val masterUrl: String = ""
+    val masterUrl: String = "",
+    /** Metadati per combinare video 1080p/4K Movy + audio ITA SC anche offline. */
+    val tmdbId: Int = 0,
+    val imdbId: String = "",
+    val year: Int = 0,
+    val useMovy: Boolean = true,
+    /** "" (SC standard) oppure "movy_sc" (dual-stream sincronizzato). */
+    val syncMode: String = "",
+    val syncOffsetSec: Double = 0.0,
+    val syncKey: String = ""
 ) {
     val isActive: Boolean get() = status == STATUS_QUEUED || status == STATUS_DOWNLOADING
     val isPlayable: Boolean get() = status == STATUS_COMPLETED

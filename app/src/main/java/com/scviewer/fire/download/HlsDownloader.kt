@@ -1,6 +1,10 @@
 package com.scviewer.fire.download
 
 import android.util.Log
+import com.scviewer.fire.network.HlsRewriter
+import com.scviewer.fire.network.MovyResolver
+import com.scviewer.fire.network.SyncOffsetStore
+import com.scviewer.fire.network.VixEdgeFallback
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -18,12 +22,15 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Downloader HLS per l'offline.
  *
- * Scarica UNA variante video (la migliore entro il cap qualità) + la traccia
- * audio esterna se presente nel master, i segmenti e le chiavi AES-128, e
- * riscrive master/media playlist con URI locali relativi. Riproducibile con
- * Media3 direttamente da file:///…/master.m3u8.
- *
- * Non è un client HLS live: i flussi sono VOD (EXT-X-ENDLIST), niente DRM.
+ * - Quando Movy è abilitato e offre una risoluzione migliore di
+ *   StreamingCommunity (stessa logica di [HlsRewriter]), scarica il video
+ *   1080p/4K da Movy (`video/`) e la traccia audio ITA da SC (`audio/`),
+ *   calcola/riusa l'offset intro ([SyncOffsetStore] / [AudioSyncMatcher]) e
+ *   salva `sync.json` così [com.scviewer.fire.player.OfflinePlayerActivity]
+ *   riproduce i due stream perfettamente sincronizzati.
+ * - Altrimenti scarica lo stream SC standard (max 720p free), comunque
+ *   protetto dal failover automatico degli edge `*.vix-content.net`
+ *   ([VixEdgeFallback]) per evitare errori HTTP 500 come su Iron Man.
  */
 class HlsDownloader(
     private val client: OkHttpClient,
@@ -33,6 +40,14 @@ class HlsDownloader(
     private val isCanceled: () -> Boolean
 ) {
 
+    data class DownloadResult(
+        val masterPath: String,
+        val quality: String,
+        val syncMode: String = "",
+        val syncOffsetSec: Double = 0.0,
+        val syncKey: String = ""
+    )
+
     private data class Variant(val infLine: String, val uri: String, val height: Int, val bandwidth: Long)
     private data class AudioTrack(val attrs: Map<String, String>, val uri: String?)
     private data class Segment(val url: String, val fileName: String)
@@ -40,104 +55,304 @@ class HlsDownloader(
     private data class MediaPlan(val lines: List<String>, val segments: List<Segment>, val extras: List<Extra>)
 
     /**
-     * @return path assoluto del master locale. Lancia IOException con un
-     *         messaggio mostrabile in UI in caso di errore.
+     * @return [DownloadResult] con il path del master locale e gli eventuali
+     *         metadati di sincronizzazione Movy+SC. Lancia IOException in caso
+     *         di errore.
      */
-    suspend fun download(masterUrl: String, dir: File, maxHeight: Int): String =
-        withContext(Dispatchers.IO) {
-            dir.mkdirs()
-            val masterText = fetchText(masterUrl, "master")
-            val variants = parseVariants(masterText)
-            if (variants.isEmpty()) throw IOException("Master HLS senza varianti")
+    suspend fun download(
+        masterUrl: String,
+        dir: File,
+        maxHeight: Int,
+        movyRequest: MovyResolver.PlaybackRequest? = null,
+        syncKey: String = ""
+    ): DownloadResult = withContext(Dispatchers.IO) {
+        dir.mkdirs()
+        val cap = if (maxHeight <= 0) 1080 else maxHeight
+        val masterText = fetchText(masterUrl, "master", referer, useCookies = true)
+        val scVariants = parseVariants(masterText)
+        if (scVariants.isEmpty()) throw IOException("Master HLS senza varianti")
 
-            val cap = if (maxHeight <= 0) 1080 else maxHeight
-            val variant = pickVariant(variants, cap)
-            val videoUrl = resolve(masterUrl, variant.uri)
-            val videoText = fetchText(videoUrl, "video playlist")
-            if (videoText.contains("#EXT-X-STREAM-INF")) throw IOException("Playlist annidata non supportata")
+        val scBestHeight = scVariants.maxOfOrNull { it.height } ?: 0
 
-            val audio = pickAudio(masterText, variant.infLine)
-            val audioPlaylistUrl = audio?.uri?.takeIf { it.isNotBlank() }?.let { resolve(masterUrl, it) }
-            // Audio esterno opzionale: se la playlist non si scarica si
-            // continua video-only (meglio un download che niente).
-            val audioText = audioPlaylistUrl?.let { url ->
-                runCatching { fetchText(url, "audio playlist") }.getOrNull()
-            }
-
-            val videoDir = File(dir, "video").also { it.mkdirs() }
-            val audioDir = File(dir, "audio").also { it.mkdirs() }
-            val videoPlan = parseMedia(videoText, videoUrl, "seg")
-            val audioPlan = if (audioPlaylistUrl != null && audioText != null)
-                parseMedia(audioText, audioPlaylistUrl, "aud") else null
-
-            val total = videoPlan.segments.size + (audioPlan?.segments?.size ?: 0)
-            if (total == 0) throw IOException("Playlist senza segmenti")
-
-            val done = AtomicInteger(
-                existingCount(videoDir, videoPlan.segments) +
-                    (audioPlan?.let { existingCount(audioDir, it.segments) } ?: 0)
+        // Prova a combinare video 1080p/4K Movy + audio ITA StreamingCommunity.
+        if (movyRequest != null) {
+            val combined = tryDownloadMovyCombined(
+                scMasterUrl = masterUrl,
+                scMasterText = masterText,
+                scBestHeight = scBestHeight,
+                movyRequest = movyRequest,
+                syncKey = syncKey,
+                dir = dir,
+                cap = cap
             )
-            val bytes = AtomicLong(0L)
-            val quality = variant.height.takeIf { it > 0 }?.let { "${it}p" } ?: "auto"
-            onProgress(done.get(), total, 0L, quality)
-
-            // Chiavi AES e init segment prima dei segmenti.
-            videoPlan.extras.forEach { extra ->
-                val n = downloadTo(extra.url, File(videoDir, extra.fileName))
-                if (n > 0) bytes.addAndGet(n)
-            }
-            audioPlan?.extras?.forEach { extra ->
-                val n = downloadTo(extra.url, File(audioDir, extra.fileName))
-                if (n > 0) bytes.addAndGet(n)
-            }
-
-            val semaphore = Semaphore(4)
-            coroutineScope {
-                fun enqueue(dir: File, segments: List<Segment>) = segments.forEach { seg ->
-                    launch {
-                        semaphore.withPermit {
-                            if (isCanceled()) return@withPermit
-                            val n = downloadTo(seg.url, File(dir, seg.fileName))
-                            if (n > 0) bytes.addAndGet(n)
-                            val d = done.incrementAndGet()
-                            onProgress(d, total, bytes.get(), quality)
-                        }
-                    }
-                }
-                enqueue(videoDir, videoPlan.segments)
-                audioPlan?.let { enqueue(audioDir, it.segments) }
-            }
-            if (isCanceled()) throw IOException("Annullato")
-
-            writePlaylist(File(videoDir, "index.m3u8"), videoPlan.lines)
-            if (audioPlan != null) writePlaylist(File(audioDir, "index.m3u8"), audioPlan.lines)
-
-            val localMaster = buildString {
-                appendLine("#EXTM3U")
-                if (audio != null && audioPlan != null) {
-                    val group = audio.attrs["GROUP-ID"] ?: "audio"
-                    val name = audio.attrs["NAME"] ?: group
-                    val lang = audio.attrs["LANGUAGE"]
-                    append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"").append(group)
-                        .append("\",NAME=\"").append(name).append("\",DEFAULT=YES")
-                    if (!lang.isNullOrBlank()) append(",LANGUAGE=\"").append(lang).append("\"")
-                    append(",URI=\"audio/index.m3u8\"\n")
-                }
-                var infLine = variant.infLine.replace(Regex(",SUBTITLES=\"[^\"]*\""), "")
-                if (audio == null || audioPlan == null) {
-                    infLine = infLine.replace(Regex(",AUDIO=\"[^\"]*\""), "")
-                }
-                append(infLine)
-                appendLine()
-                appendLine("video/index.m3u8")
-            }
-            val masterFile = File(dir, "master.m3u8")
-            tmpWrite(masterFile, localMaster)
-            Log.i(TAG, "download completato: ${dir.name} ($quality, $total segmenti)")
-            masterFile.absolutePath
+            if (combined != null) return@withContext combined
         }
 
+        // Fallback/standard: scarica lo stream SC (con failover edge vix-content.net).
+        downloadStandardSc(masterUrl, masterText, scVariants, dir, cap)
+    }
+
+    // ------------------------------------------------------------- Movy + SC
+
+    private suspend fun tryDownloadMovyCombined(
+        scMasterUrl: String,
+        scMasterText: String,
+        scBestHeight: Int,
+        movyRequest: MovyResolver.PlaybackRequest,
+        syncKey: String,
+        dir: File,
+        cap: Int
+    ): DownloadResult? {
+        val movy = runCatching { MovyResolver.resolve(movyRequest) }.getOrNull() ?: return null
+        val bestMovy = movy.variants
+            .filter { it.width > 0 && it.height in 1..cap }
+            .maxByOrNull { it.height } ?: return null
+        if (bestMovy.height <= scBestHeight) {
+            Log.i(TAG, "Movy ${bestMovy.height}p non batte SC ${scBestHeight}p: uso SC")
+            return null
+        }
+
+        val rawAudioUri = HlsRewriter.pickItalianAudioUri(scMasterText) ?: return null
+        val audioPlaylistUrl = resolve(scMasterUrl, rawAudioUri)
+
+        val videoText = runCatching {
+            fetchText(bestMovy.url, "Movy video playlist", MOVY_REFERER, useCookies = false)
+        }.onFailure {
+            Log.w(TAG, "Movy video playlist fallita: ${it.message}")
+        }.getOrNull() ?: return null
+        if (videoText.contains("#EXT-X-STREAM-INF")) return null
+
+        val rawAudioText = fetchText(audioPlaylistUrl, "audio playlist", referer, useCookies = true)
+        val audioText = if (rawAudioText.contains("vix-content.net", ignoreCase = true)) {
+            VixEdgeFallback.rewritePlaylistIfBroken(client, rawAudioText) { segUrl ->
+                requestFor(segUrl, referer, useCookies = true).header("Range", "bytes=0-0").build()
+            }
+        } else rawAudioText
+
+        val videoDir = File(dir, "video").also { it.mkdirs() }
+        val audioDir = File(dir, "audio").also { it.mkdirs() }
+        ensureSourceMarker(videoDir, "movy:${bestMovy.height}")
+        ensureSourceMarker(audioDir, "sc:ita")
+
+        val videoPlan = parseMedia(videoText, bestMovy.url, "seg")
+        val audioPlan = parseMedia(audioText, audioPlaylistUrl, "aud")
+        val total = videoPlan.segments.size + audioPlan.segments.size
+        if (videoPlan.segments.isEmpty() || audioPlan.segments.isEmpty()) {
+            throw IOException("Playlist Movy/SC senza segmenti")
+        }
+
+        val done = AtomicInteger(
+            existingCount(videoDir, videoPlan.segments) + existingCount(audioDir, audioPlan.segments)
+        )
+        val bytes = AtomicLong(0L)
+        val quality = "${bestMovy.height}p"
+        onProgress(done.get(), total, 0L, quality)
+
+        // Init segment / chiavi AES prima dei segmenti.
+        videoPlan.extras.forEach { extra ->
+            val n = downloadTo(extra.url, File(videoDir, extra.fileName), MOVY_REFERER, useCookies = false, useEdgeFallback = false)
+            if (n > 0) bytes.addAndGet(n)
+        }
+        audioPlan.extras.forEach { extra ->
+            val n = downloadTo(extra.url, File(audioDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
+            if (n > 0) bytes.addAndGet(n)
+        }
+
+        val semaphore = Semaphore(4)
+        coroutineScope {
+            videoPlan.segments.forEach { seg ->
+                launch {
+                    semaphore.withPermit {
+                        if (isCanceled()) return@withPermit
+                        val n = downloadTo(seg.url, File(videoDir, seg.fileName), MOVY_REFERER, useCookies = false, useEdgeFallback = false)
+                        if (n > 0) bytes.addAndGet(n)
+                        onProgress(done.incrementAndGet(), total, bytes.get(), quality)
+                    }
+                }
+            }
+            audioPlan.segments.forEach { seg ->
+                launch {
+                    semaphore.withPermit {
+                        if (isCanceled()) return@withPermit
+                        val n = downloadTo(seg.url, File(audioDir, seg.fileName), referer, useCookies = true, useEdgeFallback = true)
+                        if (n > 0) bytes.addAndGet(n)
+                        onProgress(done.incrementAndGet(), total, bytes.get(), quality)
+                    }
+                }
+            }
+        }
+        if (isCanceled()) throw IOException("Annullato")
+
+        writePlaylist(File(videoDir, "index.m3u8"), videoPlan.lines)
+        writePlaylist(File(audioDir, "index.m3u8"), audioPlan.lines)
+
+        // Riusa offset già salvato in streaming, altrimenti calcolalo offline
+        // con MediaExtractor + MediaCodec sui primi ~30s scaricati.
+        var offsetSec = SyncOffsetStore.get(syncKey)
+        var score = if (offsetSec != null) 1.0 else 0.0
+        if (offsetSec == null) {
+            val matched = AudioSyncMatcher.computeOffset(videoDir, audioDir)
+            if (matched != null) {
+                offsetSec = matched.offsetSec
+                score = matched.score
+                if (syncKey.isNotBlank()) SyncOffsetStore.put(syncKey, offsetSec)
+            }
+        }
+        val finalOffset = offsetSec ?: 0.0
+        AudioSyncMatcher.writeSyncMeta(
+            dir,
+            AudioSyncMatcher.SyncMeta(
+                mode = AudioSyncMatcher.MODE_MOVY_SC,
+                offsetSec = finalOffset,
+                score = score,
+                syncKey = syncKey
+            )
+        )
+
+        val localMaster = buildString {
+            appendLine("#EXTM3U")
+            append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Italian\",DEFAULT=YES,LANGUAGE=\"ita\",URI=\"audio/index.m3u8\"\n")
+            val infLine = bestMovy.attrLine
+                .replace(Regex(",?\\s*AUDIO=\"[^\"]*\""), "")
+                .replace(Regex(",?\\s*SUBTITLES=\"[^\"]*\""), "")
+            append(infLine).append(",AUDIO=\"audio\"").appendLine()
+            appendLine("video/index.m3u8")
+        }
+        val masterFile = File(dir, "master.m3u8")
+        tmpWrite(masterFile, localMaster)
+        Log.i(
+            TAG,
+            "download Movy+SC completato: ${dir.name} ($quality, $total segmenti, offset=${"%.3f".format(finalOffset)}s)"
+        )
+        return DownloadResult(
+            masterPath = masterFile.absolutePath,
+            quality = quality,
+            syncMode = AudioSyncMatcher.MODE_MOVY_SC,
+            syncOffsetSec = finalOffset,
+            syncKey = syncKey
+        )
+    }
+
+    // ----------------------------------------------------------- SC standard
+
+    private suspend fun downloadStandardSc(
+        masterUrl: String,
+        masterText: String,
+        variants: List<Variant>,
+        dir: File,
+        cap: Int
+    ): DownloadResult {
+        val variant = pickVariant(variants, cap)
+        val videoUrl = resolve(masterUrl, variant.uri)
+        val rawVideoText = fetchText(videoUrl, "video playlist", referer, useCookies = true)
+        if (rawVideoText.contains("#EXT-X-STREAM-INF")) throw IOException("Playlist annidata non supportata")
+        val videoText = if (rawVideoText.contains("vix-content.net", ignoreCase = true)) {
+            VixEdgeFallback.rewritePlaylistIfBroken(client, rawVideoText) { segUrl ->
+                requestFor(segUrl, referer, useCookies = true).header("Range", "bytes=0-0").build()
+            }
+        } else rawVideoText
+
+        val audio = pickAudio(masterText, variant.infLine)
+        val audioPlaylistUrl = audio?.uri?.takeIf { it.isNotBlank() }?.let { resolve(masterUrl, it) }
+        val rawAudioText = audioPlaylistUrl?.let { url ->
+            fetchText(url, "audio playlist", referer, useCookies = true)
+        }
+        val audioText = rawAudioText?.let { txt ->
+            if (txt.contains("vix-content.net", ignoreCase = true)) {
+                VixEdgeFallback.rewritePlaylistIfBroken(client, txt) { segUrl ->
+                    requestFor(segUrl, referer, useCookies = true).header("Range", "bytes=0-0").build()
+                }
+            } else txt
+        }
+
+        val videoDir = File(dir, "video").also { it.mkdirs() }
+        val audioDir = File(dir, "audio").also { it.mkdirs() }
+        ensureSourceMarker(videoDir, "sc:${variant.height}")
+        ensureSourceMarker(audioDir, "sc:std")
+        File(dir, AudioSyncMatcher.SYNC_FILE_NAME).delete()
+
+        val videoPlan = parseMedia(videoText, videoUrl, "seg")
+        val audioPlan = if (audioPlaylistUrl != null && audioText != null)
+            parseMedia(audioText, audioPlaylistUrl, "aud") else null
+
+        val total = videoPlan.segments.size + (audioPlan?.segments?.size ?: 0)
+        if (total == 0) throw IOException("Playlist senza segmenti")
+
+        val done = AtomicInteger(
+            existingCount(videoDir, videoPlan.segments) +
+                (audioPlan?.let { existingCount(audioDir, it.segments) } ?: 0)
+        )
+        val bytes = AtomicLong(0L)
+        val quality = variant.height.takeIf { it > 0 }?.let { "${it}p" } ?: "auto"
+        onProgress(done.get(), total, 0L, quality)
+
+        videoPlan.extras.forEach { extra ->
+            val n = downloadTo(extra.url, File(videoDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
+            if (n > 0) bytes.addAndGet(n)
+        }
+        audioPlan?.extras?.forEach { extra ->
+            val n = downloadTo(extra.url, File(audioDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
+            if (n > 0) bytes.addAndGet(n)
+        }
+
+        val semaphore = Semaphore(4)
+        coroutineScope {
+            fun enqueue(targetDir: File, segments: List<Segment>) = segments.forEach { seg ->
+                launch {
+                    semaphore.withPermit {
+                        if (isCanceled()) return@withPermit
+                        val n = downloadTo(seg.url, File(targetDir, seg.fileName), referer, useCookies = true, useEdgeFallback = true)
+                        if (n > 0) bytes.addAndGet(n)
+                        val d = done.incrementAndGet()
+                        onProgress(d, total, bytes.get(), quality)
+                    }
+                }
+            }
+            enqueue(videoDir, videoPlan.segments)
+            audioPlan?.let { enqueue(audioDir, it.segments) }
+        }
+        if (isCanceled()) throw IOException("Annullato")
+
+        writePlaylist(File(videoDir, "index.m3u8"), videoPlan.lines)
+        if (audioPlan != null) writePlaylist(File(audioDir, "index.m3u8"), audioPlan.lines)
+
+        val localMaster = buildString {
+            appendLine("#EXTM3U")
+            if (audio != null && audioPlan != null) {
+                val group = audio.attrs["GROUP-ID"] ?: "audio"
+                val name = audio.attrs["NAME"] ?: group
+                val lang = audio.attrs["LANGUAGE"]
+                append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"").append(group)
+                    .append("\",NAME=\"").append(name).append("\",DEFAULT=YES")
+                if (!lang.isNullOrBlank()) append(",LANGUAGE=\"").append(lang).append("\"")
+                append(",URI=\"audio/index.m3u8\"\n")
+            }
+            var infLine = variant.infLine.replace(Regex(",SUBTITLES=\"[^\"]*\""), "")
+            if (audio == null || audioPlan == null) {
+                infLine = infLine.replace(Regex(",AUDIO=\"[^\"]*\""), "")
+            }
+            append(infLine)
+            appendLine()
+            appendLine("video/index.m3u8")
+        }
+        val masterFile = File(dir, "master.m3u8")
+        tmpWrite(masterFile, localMaster)
+        Log.i(TAG, "download SC completato: ${dir.name} ($quality, $total segmenti)")
+        return DownloadResult(masterPath = masterFile.absolutePath, quality = quality)
+    }
+
     // ------------------------------------------------------------------ parse
+
+    private fun ensureSourceMarker(dir: File, marker: String) {
+        val f = File(dir, ".source")
+        val prev = if (f.exists()) runCatching { f.readText().trim() }.getOrNull() else null
+        if (prev != null && prev != marker) {
+            dir.listFiles()?.forEach { child ->
+                if (child.name != ".source") child.deleteRecursively()
+            }
+        }
+        runCatching { f.writeText(marker) }
+    }
 
     private fun parseVariants(master: String): List<Variant> {
         val out = mutableListOf<Variant>()
@@ -174,7 +389,12 @@ class HlsDownloader(
             .toList()
         if (tracks.isEmpty()) return null
         val inGroup = tracks.filter { group == null || it["GROUP-ID"] == group }
-        val chosen = inGroup.firstOrNull { it["DEFAULT"] == "YES" }
+        val chosen = inGroup.firstOrNull {
+            val lang = it["LANGUAGE"].orEmpty().lowercase()
+            val name = it["NAME"].orEmpty().lowercase()
+            lang == "ita" || lang == "it" || name == "italian" || name == "italiano"
+        }
+            ?: inGroup.firstOrNull { it["DEFAULT"] == "YES" && !it["URI"].isNullOrBlank() }
             ?: inGroup.firstOrNull { !it["URI"].isNullOrBlank() }
             ?: inGroup.firstOrNull()
             ?: return null
@@ -223,8 +443,8 @@ class HlsDownloader(
 
     // ------------------------------------------------------------------- I/O
 
-    private fun fetchText(url: String, what: String): String {
-        val req = requestFor(url).build()
+    private fun fetchText(url: String, what: String, reqReferer: String, useCookies: Boolean): String {
+        val req = requestFor(url, reqReferer, useCookies).build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("$what: HTTP ${resp.code}")
             return resp.body?.string() ?: throw IOException("$what: corpo vuoto")
@@ -232,12 +452,25 @@ class HlsDownloader(
     }
 
     /** @return byte scaricati (0 se il file esiste già: resume). */
-    private fun downloadTo(url: String, target: File): Long {
+    private fun downloadTo(
+        url: String,
+        target: File,
+        reqReferer: String,
+        useCookies: Boolean,
+        useEdgeFallback: Boolean
+    ): Long {
         if (target.exists() && target.length() > 0) return 0
         val tmp = File(target.parentFile, target.name + ".part")
-        client.newCall(requestFor(url).build()).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} (${target.name})")
-            val body = resp.body ?: throw IOException("corpo vuoto (${target.name})")
+        val resp = if (useEdgeFallback && VixEdgeFallback.isVixContentUrl(url)) {
+            VixEdgeFallback.executeWithFallback(client, url) { candidate ->
+                requestFor(candidate, reqReferer, useCookies).build()
+            }
+        } else {
+            client.newCall(requestFor(url, reqReferer, useCookies).build()).execute()
+        }
+        resp.use {
+            if (!it.isSuccessful) throw IOException("HTTP ${it.code} (${target.name})")
+            val body = it.body ?: throw IOException("corpo vuoto (${target.name})")
             var n = 0L
             body.byteStream().use { input ->
                 tmp.outputStream().use { out ->
@@ -261,13 +494,15 @@ class HlsDownloader(
         }
     }
 
-    private fun requestFor(url: String): Request.Builder =
+    private fun requestFor(url: String, reqReferer: String, useCookies: Boolean): Request.Builder =
         Request.Builder().url(url).apply {
             header("User-Agent", UA)
             header("Accept", "*/*")
-            header("Referer", referer)
-            header("Origin", referer.trimEnd('/'))
-            cookieFor(url)?.takeIf { it.isNotBlank() }?.let { header("Cookie", it) }
+            header("Referer", reqReferer)
+            header("Origin", reqReferer.trimEnd('/'))
+            if (useCookies) {
+                cookieFor(url)?.takeIf { it.isNotBlank() }?.let { header("Cookie", it) }
+            }
         }
 
     private fun existingCount(dir: File, segments: List<Segment>): Int =
@@ -307,6 +542,7 @@ class HlsDownloader(
 
     companion object {
         private const val TAG = "HlsDownloader"
+        private const val MOVY_REFERER = "https://www.racz.to/"
         private const val UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"

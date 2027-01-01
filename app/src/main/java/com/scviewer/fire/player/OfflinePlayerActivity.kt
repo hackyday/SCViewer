@@ -14,13 +14,19 @@ import android.view.WindowManager
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.ClippingMediaSource
+import androidx.media3.exoplayer.source.FilteringMediaSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.PlayerView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -28,6 +34,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.scviewer.fire.R
 import com.scviewer.fire.data.ProgressStore
 import com.scviewer.fire.data.WatchProgress
+import com.scviewer.fire.download.AudioSyncMatcher
 import com.scviewer.fire.download.DownloadEntry
 import com.scviewer.fire.download.DownloadManager
 import com.scviewer.fire.cast.DeviceProfile
@@ -164,13 +171,8 @@ class OfflinePlayerActivity : Activity() {
             .setTitle(item.title)
             .setArtist(item.episodeTitle.ifBlank { null })
             .build()
-        val mediaItem = MediaItem.Builder()
-            .setUri(Uri.fromFile(master))
-            .setMediaMetadata(metadata)
-            .build()
-        exo.setMediaSource(
-            HlsMediaSource.Factory(DefaultDataSource.Factory(this)).createMediaSource(mediaItem)
-        )
+        val mediaSource = buildOfflineMediaSource(master, item, metadata)
+        exo.setMediaSource(mediaSource)
 
         val resume = resumePosition(item)
         if (resume > 0) exo.seekTo(resume)
@@ -202,6 +204,72 @@ class OfflinePlayerActivity : Activity() {
         updatePlayGlyph()
         mainHandler.postDelayed(tickRunnable, 500L)
         mainHandler.postDelayed(saveRunnable, 5_000L)
+    }
+
+    /**
+     * Costruisce la sorgente Media3 locale:
+     * - Per i download combinati Movy+SC (`sync.json` con `mode="movy_sc"`),
+     *   usa SOLO la traccia video da `video/index.m3u8` (scartando l'audio
+     *   inglese muxato nel fMP4 Movy tramite [FilteringMediaSource]) e la
+     *   traccia audio ITA da `audio/index.m3u8`, allineate con l'offset
+     *   calcolato via [ClippingMediaSource] + [MergingMediaSource].
+     * - Per i download SC standard legge `master.m3u8` direttamente.
+     */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun buildOfflineMediaSource(
+        master: File,
+        item: DownloadEntry,
+        metadata: MediaMetadata
+    ): MediaSource {
+        val hlsFactory = HlsMediaSource.Factory(DefaultDataSource.Factory(this))
+        val dir = master.parentFile
+        val syncMeta = dir?.let { AudioSyncMatcher.readSyncMeta(it) }
+        val mode = syncMeta?.mode?.takeIf { it.isNotBlank() } ?: item.syncMode
+        val offsetSec = syncMeta?.offsetSec ?: item.syncOffsetSec
+
+        if (dir != null && mode == AudioSyncMatcher.MODE_MOVY_SC) {
+            val videoPlaylist = File(dir, "video/index.m3u8")
+            val audioPlaylist = File(dir, "audio/index.m3u8")
+            if (videoPlaylist.exists() && audioPlaylist.exists()) {
+                val videoItem = MediaItem.Builder()
+                    .setUri(Uri.fromFile(videoPlaylist))
+                    .setMediaMetadata(metadata)
+                    .build()
+                val audioItem = MediaItem.Builder()
+                    .setUri(Uri.fromFile(audioPlaylist))
+                    .build()
+                val videoOnly: MediaSource = FilteringMediaSource(
+                    hlsFactory.createMediaSource(videoItem),
+                    C.TRACK_TYPE_VIDEO
+                )
+                val audioOnly: MediaSource = hlsFactory.createMediaSource(audioItem)
+                val offsetUs = (offsetSec * 1_000_000.0).toLong()
+                val alignedVideo: MediaSource
+                val alignedAudio: MediaSource
+                when {
+                    offsetUs > 10_000L -> {
+                        alignedVideo = videoOnly
+                        alignedAudio = ClippingMediaSource(audioOnly, offsetUs, C.TIME_END_OF_SOURCE)
+                    }
+                    offsetUs < -10_000L -> {
+                        alignedVideo = ClippingMediaSource(videoOnly, -offsetUs, C.TIME_END_OF_SOURCE)
+                        alignedAudio = audioOnly
+                    }
+                    else -> {
+                        alignedVideo = videoOnly
+                        alignedAudio = audioOnly
+                    }
+                }
+                Log.i(TAG, "offline Movy+SC: offset=${"%.3f".format(offsetSec)}s (offsetUs=$offsetUs)")
+                return MergingMediaSource(true, true, alignedVideo, alignedAudio)
+            }
+        }
+
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.fromFile(master))
+            .setMediaMetadata(metadata)
+            .build()
+        return hlsFactory.createMediaSource(mediaItem)
     }
 
     private fun wireControls() {

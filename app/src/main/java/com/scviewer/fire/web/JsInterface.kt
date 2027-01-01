@@ -102,6 +102,27 @@ class JsInterface(
         if (json.isNotBlank()) onPlayerEvent.invoke(json)
     }
 
+    /** PLAYER V2 (video Movy 1080p/4K): URL della media playlist audio ITA
+     *  di StreamingCommunity da riprodurre in un <audio> separato e
+     *  sincronizzato. Vuoto = audio normale dentro il video. */
+    @JavascriptInterface
+    fun getScAudioUrl(): String = com.scviewer.fire.network.HlsRewriter.scAudioUrl ?: ""
+
+    /** Chiave titolo/episodio per memorizzare l'offset audio tra le sessioni. */
+    @JavascriptInterface
+    fun getSyncKey(): String = com.scviewer.fire.network.HlsRewriter.syncKey
+
+    /** Offset audio salvato (condiviso tra streaming e download offline). */
+    @JavascriptInterface
+    fun getSyncOffset(key: String): String =
+        com.scviewer.fire.network.SyncOffsetStore.get(key)?.toString() ?: ""
+
+    /** Salva l'offset audio calcolato dal bridge così il download lo riusa. */
+    @JavascriptInterface
+    fun saveSyncOffset(key: String, offsetSec: Double) {
+        com.scviewer.fire.network.SyncOffsetStore.put(key, offsetSec)
+    }
+
     /** Called by page_inject.js on every "Guarda" click: the page blocks its
      *  navigation when this returns "resume" and the native popup asks the
      *  user whether to continue from the saved minute. */

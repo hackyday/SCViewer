@@ -38,7 +38,9 @@ data class TvTitle(
     val releaseDate: String? = null,   // data di uscita formattata (coming soon)
     val isKids: Boolean = false,       // euristica età/generi (il sito non ha flag)
     val runtimeMin: Int? = null,
-    val hasFullMeta: Boolean = false   // true se parsato dalla pagina dettaglio
+    val hasFullMeta: Boolean = false,  // true se parsato dalla pagina dettaglio
+    val tmdbId: Int? = null,           // per provider esterni (Movy: video 1080p/4K)
+    val imdbId: String? = null
 )
 
 /** Una riga orizzontale della home TV. */
@@ -54,6 +56,7 @@ object SiteCatalog {
     private val client by lazy {
         OkHttpClient.Builder()
         .dns(com.scviewer.fire.network.LocalDohProxy.dns)
+            .addNetworkInterceptor(com.scviewer.fire.network.WebViewCookieInterceptor)
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
@@ -274,6 +277,8 @@ object SiteCatalog {
         val releaseDate = t.optString("release_date_it").ifBlank { t.optString("release_date") }
             .takeIf { it.isNotBlank() && it != "null" }?.let { formatReleaseDate(it) }
         val isKids = age in 0..6 || genres.any { it in KIDS_GENRES }
+        val tmdbId = t.optInt("tmdb_id", 0).takeIf { it > 0 }
+        val imdbId = t.optString("imdb_id").takeIf { it.isNotBlank() && it != "null" }
 
         return TvTitle(
             id = id,
@@ -299,7 +304,9 @@ object SiteCatalog {
             releaseDate = releaseDate,
             isKids = isKids,
             runtimeMin = runtime,
-            hasFullMeta = hasFullMeta
+            hasFullMeta = hasFullMeta,
+            tmdbId = tmdbId,
+            imdbId = imdbId
         )
     }
 

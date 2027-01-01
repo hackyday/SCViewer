@@ -750,6 +750,8 @@ class SctvRepository(private val context: Context) {
             .put("comingSoon", t.comingSoon)
             .put("seasons", t.seasonsCount ?: 0)
             .put("episodes", JSONArray())
+            .put("tmdbId", t.tmdbId ?: 0)
+            .put("imdbId", t.imdbId ?: "")
         t.top10Rank?.let { item.put("top10Rank", it) }
         t.creator?.let { item.put("creator", it) }
         t.releaseDate?.let { item.put("releaseDate", it) }

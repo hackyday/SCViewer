@@ -133,6 +133,20 @@ class SettingsDialog(
             override fun onStopTrackingTouch(bar: SeekBar?) {}
         })
 
+        // Video 1080p/4K Movy + audio ITA (allineato sull'intro): toggle ON/OFF.
+        val movyToggle = findViewById<Button>(R.id.settingsMovyToggle)
+        var movyValue = SettingsStore.getMovyFhdEnabled(context)
+        fun renderMovy() {
+            movyToggle.text = context.getString(
+                if (movyValue) R.string.settings_ua_on else R.string.settings_ua_off
+            )
+        }
+        renderMovy()
+        movyToggle.setOnClickListener {
+            movyValue = !movyValue
+            renderMovy()
+        }
+
         // Navigazione del sito: D-pad spaziale (default) o puntatore.
         val navToggle = findViewById<Button>(R.id.settingsNavToggle)
         var navPointer = SettingsStore.getSitePointerMode(context)
@@ -305,6 +319,7 @@ class SettingsDialog(
             SettingsStore.setUiMode(context, uiMode)
             SettingsStore.setCursorSpeed(context, v)
             SettingsStore.setQualityStop(context, qualitySeek.progress)
+            SettingsStore.setMovyFhdEnabled(context, movyValue)
             SettingsStore.setAlternateUa(context, uaValue)
             SettingsStore.setSitePointerMode(context, navPointer)
             SettingsStore.setCastAppId(context, castAppIdEdit.text.toString())

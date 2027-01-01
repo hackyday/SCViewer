@@ -80,6 +80,24 @@ object SettingsStore {
         else -> 1080
     }
 
+    // -- Video 1080p/4K Movy + audio ITA (allineato sull'intro) ---------------
+
+    private const val KEY_MOVY_FHD = "movy_fhd_enabled"
+
+    /** true (default) = il player usa il video 1080p/4K di Movy con l'audio
+     *  italiano di StreamingCommunity allineato sull'intro. false = stream
+     *  originale di StreamingCommunity (max 720p free). */
+    fun getMovyFhdEnabled(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_MOVY_FHD, true)
+
+    fun setMovyFhdEnabled(context: Context, value: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_MOVY_FHD, value).apply()
+    }
+
     // -- Navigazione sito: puntatore o D-pad ----------------------------------
 
     private const val KEY_SITE_POINTER = "site_pointer_mode"

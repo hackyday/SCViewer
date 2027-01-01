@@ -351,6 +351,12 @@ class PlayerActivity : Activity() {
         // -- PLAYER V2: extras della modalità direct ---------------------------
         embedUrl = intent.getStringExtra("embedUrl") ?: ""
         directEmbed = embedUrl.isNotBlank()
+        // Le capability FHD valgono per l'embed di questa sessione: si
+        // rileggono dal documento in interceptEmbedDocument.
+        HlsRewriter.embedCanPlayFhd = null
+        HlsRewriter.scAudioUrl = null
+        HlsRewriter.clearCache()
+        com.scviewer.fire.network.SyncOffsetStore.init(applicationContext)
         posterUrl = intent.getStringExtra("poster") ?: ""
         recordSlug = intent.getStringExtra("slug") ?: ""
         recordType = intent.getStringExtra("type") ?: ""
@@ -360,6 +366,25 @@ class PlayerActivity : Activity() {
         nextEpisodeId = intent.getIntExtra("nextEpisodeId", 0)
         nextEpisodeSeason = intent.getIntExtra("nextEpisodeSeason", 0)
         nextEpisodeNumber = intent.getIntExtra("nextEpisodeNumber", 0)
+        // Video 1080p/4K Movy (audio ITA ripreso da StreamingCommunity).
+        val tmdbId = intent.getIntExtra("tmdbId", 0)
+        val imdbId = intent.getStringExtra("imdbId") ?: ""
+        val year = intent.getIntExtra("year", 0)
+        val movyFhd = SettingsStore.getMovyFhdEnabled(this)
+        HlsRewriter.movyRequest = if (directEmbed && tmdbId > 0 && movyFhd)
+            com.scviewer.fire.network.MovyResolver.PlaybackRequest(
+                tmdbId = tmdbId,
+                title = titleText,
+                year = year,
+                imdbId = imdbId,
+                isTv = recordType == "tv",
+                season = recordSeason,
+                episode = recordEpisode
+            ) else null
+        HlsRewriter.syncKey = if (directEmbed && tmdbId > 0 && movyFhd) {
+            val ep = if (recordType == "tv") "s${recordSeason}e$recordEpisode" else "movie"
+            "$tmdbId:$ep"
+        } else ""
         if (directEmbed && nextEpisodeNumber > 0) {
             nextCard.findViewById<TextView>(R.id.playerNextTitle).text =
                 "S$nextEpisodeSeason E$nextEpisodeNumber"
@@ -483,7 +508,14 @@ class PlayerActivity : Activity() {
                 onPlayerEvent = { json -> runOnUiThread { onPlayerEvent(json) } }
             )
             web.addJavascriptInterface(jsBridge, "AndroidJs")
-            web.webChromeClient = WebChromeClient()
+            web.webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
+                    if (message.message().startsWith("scv")) {
+                        android.util.Log.i("PlayerJS", message.message())
+                    }
+                    return true
+                }
+            }
             web.webViewClient = object : WebViewClient() {
                 // Stesso blocco di SCWebViewClient (AdBlocker + HlsRewriter +
                 // anti-popunder): il player vixcloud senza questo filtro perde
@@ -496,6 +528,20 @@ class PlayerActivity : Activity() {
                     if (adBlocker.shouldBlock(request)) {
                         return adBlocker.blockedResponse()
                     }
+                    // hls.js locale per il secondo <audio> (audio ITA quando
+                    // il video è preso da Movy): asset nell'APK, nessuna CDN.
+                    if (request.url.toString() == "https://scviewer.local/hls.min.js") {
+                        return runCatching {
+                            val bytes = assets.open("hls.min.js").readBytes()
+                            WebResourceResponse(
+                                "application/javascript", "utf-8", 200, "OK",
+                                mapOf("Access-Control-Allow-Origin" to "*"),
+                                java.io.ByteArrayInputStream(bytes)
+                            )
+                        }.getOrNull()
+                    }
+                    // CDN Movy (video 1080p): richiede Referer racz.to → proxy.
+                    com.scviewer.fire.network.MovyProxy.intercept(request)?.let { return it }
                     HlsRewriter.intercept(request)?.let { return it }
 
                     // Pulizia player (piano §5.1): analytics vixcloud e ads
@@ -1636,6 +1682,11 @@ class PlayerActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        HlsRewriter.movyRequest = null
+        HlsRewriter.embedCanPlayFhd = null
+        HlsRewriter.scAudioUrl = null
+        HlsRewriter.syncKey = ""
+        HlsRewriter.clearCache()
         scope.cancel()
         if (::web.isInitialized) {
             (web.parent as? android.view.ViewGroup)?.removeView(web)
@@ -1813,6 +1864,7 @@ class PlayerActivity : Activity() {
     private val embedClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
         .dns(com.scviewer.fire.network.LocalDohProxy.dns)
+            .addNetworkInterceptor(com.scviewer.fire.network.WebViewCookieInterceptor)
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -1853,6 +1905,17 @@ class PlayerActivity : Activity() {
             cm.getCookie(url.toString())?.takeIf { it.isNotBlank() }?.let { builder.header("Cookie", it) }
             embedDocClient.newCall(builder.build()).execute().use { resp ->
                 val body = resp.body?.bytes() ?: return null
+                // Permesso FHD dichiarato dall'embed (window.canPlayFHD):
+                // true solo con token abilitato (Premium/partner). Se false,
+                // HlsRewriter smette di tentare h=1 (il CDN risponderebbe 403).
+                runCatching {
+                    val html = String(body, Charsets.UTF_8)
+                    Regex("window\\.canPlayFHD\\s*=\\s*(true|false)")
+                        .find(html)?.groupValues?.get(1)?.toBoolean()?.let { fhd ->
+                            HlsRewriter.embedCanPlayFhd = fhd
+                            Log.i("Player", "embed canPlayFHD=$fhd")
+                        }
+                }
                 // I cookie del player restano nella sessione del WebView.
                 for (c in resp.headers.values("Set-Cookie")) {
                     runCatching { cm.setCookie(url.toString(), c) }
@@ -1891,6 +1954,7 @@ class PlayerActivity : Activity() {
     private val embedDocClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
         .dns(com.scviewer.fire.network.LocalDohProxy.dns)
+            .addNetworkInterceptor(com.scviewer.fire.network.WebViewCookieInterceptor)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)

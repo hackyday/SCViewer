@@ -81,6 +81,7 @@ object StreamResolver {
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
         .dns(com.scviewer.fire.network.LocalDohProxy.dns)
+            .addNetworkInterceptor(com.scviewer.fire.network.WebViewCookieInterceptor)
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)

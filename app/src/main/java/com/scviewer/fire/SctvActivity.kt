@@ -10,7 +10,6 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -495,10 +494,13 @@ class SctvActivity : AppCompatActivity() {
 
         var epId = episodeId
         var epName = episodeTitle
-        if (type == "tv" && epId <= 0 && episode > 0) {
-            val detail = withRecovery("download($titleId)") { dom ->
+        val movyFhd = SettingsStore.getMovyFhdEnabled(this)
+        val detail = if ((type == "tv" && epId <= 0 && episode > 0) || movyFhd) {
+            withRecovery("download($titleId)") { dom ->
                 repo.detailPayload(titleId, dom, currentProfileId)
             }
+        } else null
+        if (type == "tv" && epId <= 0 && episode > 0) {
             var eps = detail?.optJSONArray("episodes")
             epId = episodeIdIn(eps, season, episode)
             if (epId == 0 && season > 0) {
@@ -540,19 +542,24 @@ class SctvActivity : AppCompatActivity() {
             pushError("Stream non risolvibile per il download: riprova", req)
             return
         }
+        val slug = detail?.optString("url")?.substringAfter("-$titleId-", "").orEmpty()
         DownloadManager.enqueue(
             DownloadManager.Request(
                 titleId = titleId,
                 season = if (season <= 0) 1 else season,
                 episode = if (episode <= 0) 1 else episode,
                 episodeId = epId,
-                title = title.ifBlank { "Titolo $titleId" },
+                title = title.ifBlank { detail?.optString("title").orEmpty() }.ifBlank { "Titolo $titleId" },
                 episodeTitle = epName,
                 posterUrl = posterUrl,
                 type = if (type == "tv") "tv" else "movie",
-                slug = "",
+                slug = slug,
                 masterUrl = master,
-                referer = domain.trimEnd('/') + "/"
+                referer = domain.trimEnd('/') + "/",
+                tmdbId = detail?.optInt("tmdbId", 0) ?: 0,
+                imdbId = detail?.optString("imdbId", "").orEmpty(),
+                year = detail?.optInt("year", 0) ?: 0,
+                useMovy = movyFhd
             )
         )
         DownloadService.start(this)
@@ -1007,6 +1014,9 @@ class SctvActivity : AppCompatActivity() {
                     putExtra("nextEpisodeSeason", nextEpisodeSeason)
                     putExtra("nextEpisodeNumber", nextEpisodeNumber)
                     putExtra("poster", poster)
+                    putExtra("tmdbId", item.optInt("tmdbId", 0))
+                    putExtra("imdbId", item.optString("imdbId", ""))
+                    putExtra("year", item.optInt("year", 0))
                     putExtra("profileId", currentProfileId)   // scope record player
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 },
@@ -1022,7 +1032,6 @@ class SctvActivity : AppCompatActivity() {
      *  Il token dentro l'src è MONOUSO e scade in ~10s: chiamare SUBITO
      *  prima dello start, senza delay intermedi. Referer OBBLIGATORIO. */
     private fun resolveEmbedDirect(titleId: Int, episodeId: Int, domain: String): String? {
-        val cookie = runCatching { CookieManager.getInstance().getCookie(domain) }.getOrNull()
         val wrapperUrl = buildString {
             append(domain.trimEnd('/'))
             append("/it/iframe/")
@@ -1034,7 +1043,6 @@ class SctvActivity : AppCompatActivity() {
                 .header("User-Agent", SCWebViewClient.DESKTOP_UA)
                 .header("Accept", "text/html")
                 .header("Referer", domain.trimEnd('/') + "/")
-            cookie?.takeIf { it.isNotBlank() }?.let { b.header("Cookie", it) }
             resolveClient.newCall(b.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     Log.w(TAG, "iframe fetch HTTP ${resp.code} ($wrapperUrl)")
@@ -1057,6 +1065,7 @@ class SctvActivity : AppCompatActivity() {
     private val resolveClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
         .dns(com.scviewer.fire.network.LocalDohProxy.dns)
+            .addNetworkInterceptor(com.scviewer.fire.network.WebViewCookieInterceptor)
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)

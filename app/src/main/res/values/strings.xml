@@ -67,6 +67,10 @@
     <string name="settings_quality_720">720p (reti lente)</string>
     <string name="settings_quality_480">480p (risparmio dati)</string>
 
+    <!-- Video 1080p/4K Movy + audio ITA allineato sull'intro -->
+    <string name="settings_movy_label">Video 1080p/4K (Movy) + audio italiano</string>
+    <string name="settings_movy_hint">Usa il video 1080p/4K di Movy e l\'audio italiano di StreamingCommunity, allineato automaticamente sull\'intro. Disattiva per usare lo stream originale di StreamingCommunity (max 720p).</string>
+
     <!-- Cloudflare block -->
     <string name="domain_blocked_hint">Dominio bloccato da Cloudflare. Attiva User-Agent alternativo nelle Impostazioni oppure cambia rete</string>
 

@@ -38,7 +38,11 @@ object DownloadManager {
         val type: String,
         val slug: String,
         val masterUrl: String,
-        val referer: String
+        val referer: String,
+        val tmdbId: Int = 0,
+        val imdbId: String = "",
+        val year: Int = 0,
+        val useMovy: Boolean = true
     )
 
     private const val TAG = "DownloadManager"
@@ -105,7 +109,11 @@ object DownloadManager {
             progress = if (existing != null && existing.status == DownloadEntry.STATUS_COMPLETED) 100 else 0,
             createdAt = existing?.createdAt ?: now,
             updatedAt = now,
-            masterUrl = request.masterUrl
+            masterUrl = request.masterUrl,
+            tmdbId = request.tmdbId,
+            imdbId = request.imdbId,
+            year = request.year,
+            useMovy = request.useMovy
         )
         val list = (_state.value.filterNot { it.id == id } + entry)
             .sortedByDescending { it.createdAt }
@@ -211,10 +219,30 @@ object DownloadManager {
                     }
                 )
                 val dir = store.dirFor(id)
-                val masterPath = downloader.download(
-                    entry.masterUrl,
-                    dir,
-                    SettingsStore.qualityCapHeight(appContext)
+                val movyFhd = entry.useMovy && SettingsStore.getMovyFhdEnabled(appContext)
+                val movyReq = if (movyFhd && entry.tmdbId > 0) {
+                    com.scviewer.fire.network.MovyResolver.PlaybackRequest(
+                        tmdbId = entry.tmdbId,
+                        title = entry.title,
+                        year = entry.year,
+                        imdbId = entry.imdbId,
+                        isTv = entry.type == "tv",
+                        season = entry.season,
+                        episode = entry.episode
+                    )
+                } else null
+                val syncKey = com.scviewer.fire.network.SyncOffsetStore.keyFor(
+                    entry.tmdbId,
+                    entry.type == "tv",
+                    entry.season,
+                    entry.episode
+                )
+                val result = downloader.download(
+                    masterUrl = entry.masterUrl,
+                    dir = dir,
+                    maxHeight = SettingsStore.qualityCapHeight(appContext),
+                    movyRequest = movyReq,
+                    syncKey = syncKey
                 )
                 val size = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                 update(id) {
@@ -224,11 +252,18 @@ object DownloadManager {
                         downloadedBytes = size,
                         totalBytes = size,
                         segmentsDone = it.segmentsTotal,
+                        quality = result.quality,
+                        syncMode = result.syncMode,
+                        syncOffsetSec = result.syncOffsetSec,
+                        syncKey = result.syncKey,
                         error = "",
                         updatedAt = System.currentTimeMillis()
                     )
                 }
-                Log.i(TAG, "completato $id → $masterPath ($size byte)")
+                Log.i(
+                    TAG,
+                    "completato $id → ${result.masterPath} (${result.quality}, mode=${result.syncMode.ifBlank { "sc" }}, offset=${"%.3f".format(result.syncOffsetSec)}s, $size byte)"
+                )
             } catch (t: Throwable) {
                 val canceled = find(id)?.status == DownloadEntry.STATUS_CANCELED ||
                     (t is kotlinx.coroutines.CancellationException)
