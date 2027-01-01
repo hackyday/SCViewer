@@ -15,7 +15,7 @@ object SyncOffsetStore {
 
     fun keyFor(tmdbId: Int, isTv: Boolean, season: Int, episode: Int): String {
         if (tmdbId <= 0) return ""
-        return if (isTv) "$tmdbId:s\${season.coerceAtLeast(1)}e\${episode.coerceAtLeast(1)}" else "$tmdbId:movie"
+        return if (isTv) "$tmdbId:s${season.coerceAtLeast(1)}e${episode.coerceAtLeast(1)}" else "$tmdbId:movie"
     }
 
     fun get(key: String, context: Context? = appContext): Double? {
@@ -42,6 +42,6 @@ object SyncOffsetStore {
         if (key.isBlank() || !offsetSec.isFinite() || abs(offsetSec) > MAX_OFFSET_SEC) return
         val ctx = context?.applicationContext ?: return
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(key, offsetSec.toString()).apply()
-        Log.i(TAG, "saved offset $key = \${"%.3f".format(offsetSec)}s")
+        Log.i(TAG, "saved offset $key = ${"%.3f".format(offsetSec)}s")
     }
 }
