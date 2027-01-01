@@ -158,14 +158,26 @@ class SctvCastController private constructor(private val appCtx: Context) {
             pushSnapshot()
         }
 
+        /** Callback tenuta in CAMPO: teardown la DE-registra. Prima veniva
+         *  registrata una Callback NUOVA a ogni load e mai rimossa — una per
+         *  riproduzione si accumulava per la vita dell'app (pushSnapshot
+         *  duplicati e churn). */
+        private val statusCallback = object : RemoteMediaClient.Callback() {
+            override fun onStatusUpdated() = pushSnapshot()
+            override fun onMetadataUpdated() = pushSnapshot()
+        }
+
+        /** Floor dopo un seek: approximateStreamPosition si RESETTA fino al
+         *  prossimo MediaStatus — il doppio ±10 veloce calcolava il target
+         *  DALLO STESSO punto e il secondo seek annullava il primo (desync).
+         *  Finché lo status reale non riprende (o dopo 5s di grazia) la
+         *  posizione riportata non scende sotto il target dell'ultimo seek. */
+        @Volatile private var seekFloorSec = -1
+        @Volatile private var seekFloorAtMs = 0L
+
         init {
             runCatching { client.addProgressListener(progressListener, 1000L) }
-            runCatching {
-                client.registerCallback(object : RemoteMediaClient.Callback() {
-                    override fun onStatusUpdated() = pushSnapshot()
-                    override fun onMetadataUpdated() = pushSnapshot()
-                })
-            }
+            runCatching { client.registerCallback(statusCallback) }
         }
 
         override fun isFake(): Boolean = false
@@ -177,8 +189,15 @@ class SctvCastController private constructor(private val appCtx: Context) {
             MediaStatus.PLAYER_STATE_BUFFERING -> "buffering"
             else -> "idle"
         }
-        override fun positionSec(): Int =
-            (client.approximateStreamPosition / 1000L).toInt().coerceAtLeast(0)
+        override fun positionSec(): Int {
+            val approx = (client.approximateStreamPosition / 1000L).toInt().coerceAtLeast(0)
+            val statusPos = ((client.mediaStatus?.currentTime ?: 0L) / 1000L).toInt().coerceAtLeast(0)
+            val base = maxOf(approx, statusPos)
+            val floor = seekFloorSec
+            return if (floor > base &&
+                android.os.SystemClock.elapsedRealtime() - seekFloorAtMs < 5000L
+            ) floor else base
+        }
         override fun durationSec(): Int =
             (client.streamDuration / 1000L).toInt().coerceAtLeast(0)
         override fun hasTextTracks(): Boolean =
@@ -193,10 +212,15 @@ class SctvCastController private constructor(private val appCtx: Context) {
 
         override fun play() = runCatching { client.play() }.let { }
         override fun pause() = runCatching { client.pause() }.let { }
-        override fun seekTo(sec: Int) = runCatching { client.seek(sec * 1000L) }.let { }
+        override fun seekTo(sec: Int) {
+            seekFloorSec = sec
+            seekFloorAtMs = android.os.SystemClock.elapsedRealtime()
+            runCatching { client.seek(sec * 1000L) }.let { }
+        }
 
         override fun teardown() {
             runCatching { client.removeProgressListener(progressListener) }
+            runCatching { client.unregisterCallback(statusCallback) }
         }
     }
 
@@ -286,14 +310,28 @@ class SctvCastController private constructor(private val appCtx: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    /** Tick 1s: avanza il player finto, push snapshot, salvataggi. */
+    /** Tick 1s: avanza il player finto, push snapshot, salvataggi.
+     *  AUTO-STOP: senza player, senza sessione reale e senza fake non c'è
+     *  nulla da pollare — prima girava PER SEMRE (churn di rete/log e
+     *  detectLoadFailure mai a riposo). attach()/castPlay() lo riavviano. */
     private val tickRunnable = object : Runnable {
         override fun run() {
             tick()
+            if (currentPlayer == null && !isRealSessionActive() && !fakeActive) {
+                tickStarted = false
+                return
+            }
             mainHandler.postDelayed(this, 1000L)
         }
     }
     private var tickStarted = false
+
+    private fun ensureTick() {
+        if (!tickStarted) {
+            tickStarted = true
+            mainHandler.post(tickRunnable)
+        }
+    }
 
     // -- Snapshot ----------------------------------------------------------------
 
@@ -393,10 +431,7 @@ class SctvCastController private constructor(private val appCtx: Context) {
         host = newHost
         ensureCastContext()
         registerSessionListener()
-        if (!tickStarted) {
-            tickStarted = true
-            mainHandler.post(tickRunnable)
-        }
+        ensureTick()
     }
 
     /** Detach da SctvActivity.onDestroy. */
@@ -531,12 +566,17 @@ class SctvCastController private constructor(private val appCtx: Context) {
      * (StreamResolver fa IO + WebView headless): chiamare da un scope Main.
      * true = load inviato; false = risoluzione/sessione fallita (il chiamante
      * segnala l'errore in UI).
+     *
+     * [isRetry]: chiamata da detectLoadFailure dopo un load ERROR — NON deve
+     * resettare loadRetryTried, altrimenti ogni fallimento ri-armava il retry
+     * e la catena "ERROR → re-resolve → load → ERROR" girava IN LOOP (il
+     * singolo shot diventava infinito, con il tick 1s a pilotarlo).
      */
-    suspend fun castPlay(meta: CastMeta, forceRefresh: Boolean = false): Boolean {
+    suspend fun castPlay(meta: CastMeta, forceRefresh: Boolean = false, isRetry: Boolean = false): Boolean {
         currentLang = meta.lang
         // -- Percorso FINTO (debug): nessuna rete, stub in memoria -----------
         if (fakeActive && !isRealSessionActive()) {
-            loadRetryTried = false
+            if (!isRetry) loadRetryTried = false
             currentPlayer?.teardown()
             currentPlayer = FakePlayer(FAKE_DURATION_SEC)
             currentMeta = meta
@@ -589,7 +629,10 @@ class SctvCastController private constructor(private val appCtx: Context) {
             .setCustomData(meta.toCustomData())
             .build()
 
-        loadRetryTried = false
+        // Il retry NON ri-arma il flag: vedi doc [isRetry] — senza questo,
+        // ogni load ERROR ri-generava un nuovo ciclo di re-resolve + load
+        // a loop infinito.
+        if (!isRetry) loadRetryTried = false
         currentPlayer?.teardown()
         currentPlayer = RealPlayer(client)
         currentMeta = meta
@@ -946,6 +989,8 @@ class SctvCastController private constructor(private val appCtx: Context) {
             meta.titleId,
             if (meta.type == "tv") episodeIdOf(meta) else 0
         )
-        scope.launch { castPlay(meta, forceRefresh = true) }
+        // isRetry=true: NON resetta loadRetryTried (qui è già true) — il
+        // retry resta single-shot anche se il secondo load fallisce.
+        scope.launch { castPlay(meta, forceRefresh = true, isRetry = true) }
     }
 }
