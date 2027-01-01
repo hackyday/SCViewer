@@ -63,6 +63,12 @@ object StreamResolver {
      *  ri-risolve comunque per sicurezza). */
     private const val CACHE_TTL_MS = 30L * 24 * 60 * 60 * 1000
 
+    /** Cap per entry SENZA expiry (`expires<=0`): prima erano trattate come
+     *  "mai scadenza" e vivevano 30gg — se l'embed non espone params.expires
+     *  il token può essere di vita BREVE e la cache serviva un master morto
+     *  per un mese (download/cast falliti a loop). 10 minuti di cap. */
+    private const val NO_EXPIRY_TTL_MS = 10L * 60 * 1000
+
     /** Margine di sicurezza sull'expiry del token (10 min). */
     private const val EXPIRY_MARGIN_MS = 600_000L
 
@@ -121,7 +127,13 @@ object StreamResolver {
         val savedAt = entry.optLong("savedAt", 0L)
         val expiresSec = entry.optLong("expires", 0L)
         val byTtl = savedAt > 0 && now - savedAt < CACHE_TTL_MS
-        val byExpiry = expiresSec <= 0 || expiresSec * 1000 - EXPIRY_MARGIN_MS > now
+        val byExpiry = if (expiresSec <= 0) {
+            // Nessuna expiry esposta dal bundle: cap corto (token potenzialmente
+            // breve — vedi NO_EXPIRY_TTL_MS), NON più "mai scadenza".
+            now - savedAt < NO_EXPIRY_TTL_MS
+        } else {
+            expiresSec * 1000 - EXPIRY_MARGIN_MS > now
+        }
         return byTtl && byExpiry
     }
 
@@ -288,6 +300,11 @@ object StreamResolver {
      * creata dentro [host] (container dedicato del layout, INVISIBLE — il
      * layout/timer JS deve girare) e distrutta appena estratto il valore o
      * scaduto il timeout. SOLO thread Main.
+     *
+     * [host] può essere NULL (ri-risoluzione da background, DownloadManager):
+     * allora la WebView viene creata col context dell'app e MAI attachata —
+     * window.masterPlaylist è server-rendered inline nell'embed, quindi
+     * emerge comunque (e i timer JS girano anche senza window attaccato).
      */
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun extractMasterViaWebView(
@@ -295,15 +312,10 @@ object StreamResolver {
         embedSrc: String,
         referer: String
     ): JSONObject? = withContext(Dispatchers.Main) {
-        if (host == null) {
-            Log.w(TAG, "WebView headless: host assente (activity staccata)")
-            return@withContext null
-        }
-
         val startedAt = System.currentTimeMillis()
         var web: WebView? = null
         try {
-            web = WebView(host.context).apply {
+            web = WebView(host?.context ?: com.scviewer.fire.App.instance).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
@@ -312,13 +324,15 @@ object StreamResolver {
                 // l'embed vixcloud si comporta come nel player web.
                 settings.userAgentString = SCWebViewClient.DESKTOP_UA
             }
-            host.addView(
-                web,
-                ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
+            if (host != null) {
+                host.addView(
+                    web,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
                 )
-            )
+            }
             // Referer OBBLIGATORIO (403 senza) — stesso schema PlayerActivity.
             web.loadUrl(embedSrc, mapOf("Referer" to referer))
 
@@ -334,7 +348,7 @@ object StreamResolver {
             null
         } finally {
             // Smontaggio pulito: about:blank ferma media/JS pendenti, poi
-            // destroy (la WebView tiene il context dell'activity — mai leak).
+            // destroy (la WebView tiene il context dell'activity/app — mai leak).
             web?.let {
                 runCatching { it.loadUrl("about:blank") }
                 runCatching { (it.parent as? ViewGroup)?.removeView(it) }

@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -67,7 +68,6 @@ object DownloadManager {
     private var worker: Job? = null
     private var currentJob: Job? = null
     @Volatile private var currentId: String? = null
-    @Volatile private var lastEmit = 0L
 
     @Synchronized
     fun init(context: Context) {
@@ -237,13 +237,15 @@ object DownloadManager {
                     entry.season,
                     entry.episode
                 )
-                val result = downloader.download(
-                    masterUrl = entry.masterUrl,
-                    dir = dir,
-                    maxHeight = SettingsStore.qualityCapHeight(appContext),
-                    movyRequest = movyReq,
-                    syncKey = syncKey
-                )
+                val result = downloadWithFreshMaster(id, entry) { url ->
+                    downloader.download(
+                        masterUrl = url,
+                        dir = dir,
+                        maxHeight = SettingsStore.qualityCapHeight(appContext),
+                        movyRequest = movyReq,
+                        syncKey = syncKey
+                    )
+                }
                 val size = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                 update(id) {
                     it.copy(
@@ -285,9 +287,53 @@ object DownloadManager {
     }
 
     /**
-     * Aggiorna una entry ed emette lo stato. Con [throttled] limita le
-     * emissioni a ~2/s e i salvataggi su disco a ~5s per non stressare
-     * WebView/JSON durante i segmenti.
+     * Download con ri-risoluzione del master (D1): prima un token morto in
+     * cache ("master: HTTP 403" / "Master HLS senza varianti") abortiva e il
+     * re-tap riusava lo STESSO URL morto per sempre — nessuno invalidava la
+     * cache di StreamResolver. Ora su errore master: invalidate + re-resolve
+     * (WebView headless senza activity, host=null) + UN secondo tentativo.
+     */
+    private suspend fun downloadWithFreshMaster(
+        id: String,
+        entry: DownloadEntry,
+        attempt: suspend (masterUrl: String) -> HlsDownloader.DownloadResult
+    ): HlsDownloader.DownloadResult {
+        return try {
+            attempt(entry.masterUrl)
+        } catch (t: Throwable) {
+            val msg = t.message ?: ""
+            val canceled = t is kotlinx.coroutines.CancellationException ||
+                find(id)?.status == DownloadEntry.STATUS_CANCELED
+            val masterDead = msg.startsWith("master: HTTP") || msg.startsWith("Master HLS")
+            if (canceled || !masterDead) throw t
+            Log.w(TAG, "master morta (${msg}) → invalido cache e ri-risolvo w${entry.titleId}:e${entry.episodeId}")
+            com.scviewer.fire.cast.StreamResolver.invalidate(
+                appContext, entry.titleId, entry.episodeId
+            )
+            val domain = com.scviewer.fire.data.DomainRepository.get(appContext).currentDomain()
+            val fresh = com.scviewer.fire.cast.StreamResolver.resolveMasterUrl(
+                context = appContext,
+                host = null,                       // background: WebView non attachata
+                domain = domain,
+                titleId = entry.titleId,
+                episodeId = entry.episodeId,
+                lang = SettingsStore.getSctvAudioLang(appContext),
+                forceRefresh = true
+            ) ?: throw IOException("master non ri-risolvibile (${msg}): riprova più tardi")
+            update(id) {
+                it.copy(masterUrl = fresh, updatedAt = System.currentTimeMillis())
+            }
+            attempt(fresh)
+        }
+    }
+
+    /**
+     * Aggiorna una entry ed emette lo stato. Il throttling (D6) NON droppa
+     * più gli update in memoria — prima l'emissione veniva SALtata e il file
+     * su disco poteva persistere uno stato non presente in RAM
+     * (segmentsTotal a 0, progress "congelato"). Ora lo StateFlow è sempre
+     * aggiornato (confla da solo, costo nullo) e il throttling resta SOLO
+     * sulla persistenza su disco (~5s).
      */
     @Synchronized
     private fun update(
@@ -300,10 +346,7 @@ object DownloadManager {
         val new = transform(old)
         if (new == old) return
         val list = _state.value.map { if (it.id == id) new else it }
-        if (!throttled || now - lastEmit >= 500L) {
-            _state.value = list
-            lastEmit = now
-        }
+        _state.value = list
         // Il file su disco va aggiornato meno spesso (ma sempre su stato
         // terminale o cambio di stato).
         if (!throttled || new.status != old.status || now - lastPersist >= 5_000L) {

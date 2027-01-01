@@ -159,5 +159,8 @@
          GitHub mostrato al primo avvio di ogni nuova versione -->
     <string name="changelog_title">SC Viewer %s — cosa c\'è di nuovo</string>
     <string name="changelog_ok">OK</string>
+
+    <!-- Cast: errore visibile a sessione fallita (prima solo logcat) -->
+    <string name="cast_session_failed">Cast: connessione al receiver non riuscita (codice %s). Verifica che TV e telefono siano sulla stessa rete Wi-Fi.</string>
 </resources>
 

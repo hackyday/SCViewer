@@ -75,16 +75,26 @@ class HlsDownloader(
         val scBestHeight = scVariants.maxOfOrNull { it.height } ?: 0
 
         // Prova a combinare video 1080p/4K Movy + audio ITA StreamingCommunity.
+        // FALLBACK (D3): se il percorso Movy fallisce DOPO l'inizio (CDN Movy
+        // che rifiuta OkHttp, API che cambia, referer scaduto), PRIMA l'intero
+        // download abortiva anche quando lo stream SC 720p funzionava — ora
+        // l'errore degrada a "Movy non disponibile" e si prosegue con SC.
         if (movyRequest != null) {
-            val combined = tryDownloadMovyCombined(
-                scMasterUrl = masterUrl,
-                scMasterText = masterText,
-                scBestHeight = scBestHeight,
-                movyRequest = movyRequest,
-                syncKey = syncKey,
-                dir = dir,
-                cap = cap
-            )
+            val combined = try {
+                tryDownloadMovyCombined(
+                    scMasterUrl = masterUrl,
+                    scMasterText = masterText,
+                    scBestHeight = scBestHeight,
+                    movyRequest = movyRequest,
+                    syncKey = syncKey,
+                    dir = dir,
+                    cap = cap
+                )
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException || isCanceled() || t.message == "Annullato") throw t
+                Log.w(TAG, "percorso Movy fallito a metà → fallback SC standard", t)
+                null
+            }
             if (combined != null) return@withContext combined
         }
 
@@ -146,15 +156,16 @@ class HlsDownloader(
         )
         val bytes = AtomicLong(0L)
         val quality = "${bestMovy.height}p"
+        val segmentErrors = AtomicInteger(0)
         onProgress(done.get(), total, 0L, quality)
 
         // Init segment / chiavi AES prima dei segmenti.
         videoPlan.extras.forEach { extra ->
-            val n = downloadTo(extra.url, File(videoDir, extra.fileName), MOVY_REFERER, useCookies = false, useEdgeFallback = false)
+            val n = downloadSegment(extra.url, File(videoDir, extra.fileName), MOVY_REFERER, useCookies = false, useEdgeFallback = false)
             if (n > 0) bytes.addAndGet(n)
         }
         audioPlan.extras.forEach { extra ->
-            val n = downloadTo(extra.url, File(audioDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
+            val n = downloadSegment(extra.url, File(audioDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
             if (n > 0) bytes.addAndGet(n)
         }
 
@@ -164,7 +175,7 @@ class HlsDownloader(
                 launch {
                     semaphore.withPermit {
                         if (isCanceled()) return@withPermit
-                        val n = downloadTo(seg.url, File(videoDir, seg.fileName), MOVY_REFERER, useCookies = false, useEdgeFallback = false)
+                        val n = downloadSegment(seg.url, File(videoDir, seg.fileName), MOVY_REFERER, useCookies = false, useEdgeFallback = false, errorSink = segmentErrors, total = total)
                         if (n > 0) bytes.addAndGet(n)
                         onProgress(done.incrementAndGet(), total, bytes.get(), quality)
                     }
@@ -174,7 +185,7 @@ class HlsDownloader(
                 launch {
                     semaphore.withPermit {
                         if (isCanceled()) return@withPermit
-                        val n = downloadTo(seg.url, File(audioDir, seg.fileName), referer, useCookies = true, useEdgeFallback = true)
+                        val n = downloadSegment(seg.url, File(audioDir, seg.fileName), referer, useCookies = true, useEdgeFallback = true, errorSink = segmentErrors, total = total)
                         if (n > 0) bytes.addAndGet(n)
                         onProgress(done.incrementAndGet(), total, bytes.get(), quality)
                     }
@@ -182,6 +193,7 @@ class HlsDownloader(
             }
         }
         if (isCanceled()) throw IOException("Annullato")
+        checkSegmentErrors(segmentErrors.get(), total)
 
         writePlaylist(File(videoDir, "index.m3u8"), videoPlan.lines)
         writePlaylist(File(audioDir, "index.m3u8"), audioPlan.lines)
@@ -284,14 +296,15 @@ class HlsDownloader(
         )
         val bytes = AtomicLong(0L)
         val quality = variant.height.takeIf { it > 0 }?.let { "${it}p" } ?: "auto"
+        val segmentErrors = AtomicInteger(0)
         onProgress(done.get(), total, 0L, quality)
 
         videoPlan.extras.forEach { extra ->
-            val n = downloadTo(extra.url, File(videoDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
+            val n = downloadSegment(extra.url, File(videoDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
             if (n > 0) bytes.addAndGet(n)
         }
         audioPlan?.extras?.forEach { extra ->
-            val n = downloadTo(extra.url, File(audioDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
+            val n = downloadSegment(extra.url, File(audioDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
             if (n > 0) bytes.addAndGet(n)
         }
 
@@ -301,7 +314,7 @@ class HlsDownloader(
                 launch {
                     semaphore.withPermit {
                         if (isCanceled()) return@withPermit
-                        val n = downloadTo(seg.url, File(targetDir, seg.fileName), referer, useCookies = true, useEdgeFallback = true)
+                        val n = downloadSegment(seg.url, File(targetDir, seg.fileName), referer, useCookies = true, useEdgeFallback = true, errorSink = segmentErrors, total = total)
                         if (n > 0) bytes.addAndGet(n)
                         val d = done.incrementAndGet()
                         onProgress(d, total, bytes.get(), quality)
@@ -312,6 +325,7 @@ class HlsDownloader(
             audioPlan?.let { enqueue(audioDir, it.segments) }
         }
         if (isCanceled()) throw IOException("Annullato")
+        checkSegmentErrors(segmentErrors.get(), total)
 
         writePlaylist(File(videoDir, "index.m3u8"), videoPlan.lines)
         if (audioPlan != null) writePlaylist(File(audioDir, "index.m3u8"), audioPlan.lines)
@@ -452,6 +466,56 @@ class HlsDownloader(
     }
 
     /** @return byte scaricati (0 se il file esiste già: resume). */
+    private suspend fun downloadSegment(
+        url: String,
+        target: File,
+        reqReferer: String,
+        useCookies: Boolean,
+        useEdgeFallback: Boolean,
+        errorSink: AtomicInteger? = null,
+        total: Int = 0
+    ): Long {
+        // RETRY con backoff (D2): un solo 403/429/timeout di un segmento prima
+        // ABORTIVA l'intero download — i CDN limitano il traffico OkHttp in
+        // raffica. 4 tentativi (0.6s/2s/5s): il resume mantiene i file già
+        // scaricati, quindi un fallimento definitivo non perde lavoro.
+        var last: Throwable? = null
+        for (attempt in 1..SEGMENT_ATTEMPTS) {
+            if (isCanceled()) throw IOException("Annullato")
+            try {
+                return downloadTo(url, target, reqReferer, useCookies, useEdgeFallback)
+            } catch (t: Throwable) {
+                if (t.message == "Annullato") throw t
+                last = t
+                Log.w(TAG, "download ${target.name} tent. $attempt/$SEGMENT_ATTEMPTS: ${t.message}")
+                if (attempt < SEGMENT_ATTEMPTS) {
+                    kotlinx.coroutines.delay(SEGMENT_BACKOFF_MS[attempt - 1])
+                }
+            }
+        }
+        if (errorSink != null) {
+            // Tolleranza: si prosegue (resume mantiene i file ok) e si decide
+            // alla fine con checkSegmentErrors.
+            errorSink.incrementAndGet()
+            Log.w(TAG, "segmento ${target.name} PERSO dopo $SEGMENT_ATTEMPTS tentativi (${last?.message})")
+            return 0
+        }
+        throw last ?: IOException("download fallito (${target.name})")
+    }
+
+    /** Tolleranza segmenti persi: oltre la soglia il download FALLA (il
+     *  resume mantiene comunque i segmenti scaricati). Una manciata di gap
+     *  in un film da ~600 segmenti è preferibile a ripartire da zero. */
+    private fun checkSegmentErrors(errors: Int, total: Int) {
+        if (errors <= 0) return
+        val tolerance = minOf(5, maxOf(1, total / 200))
+        if (errors > tolerance) {
+            throw IOException("$errors segmenti non scaricabili su $total — riprova (il download riprende dai file salvati)")
+        }
+        Log.w(TAG, "$errors/$total segmenti persi (entro tolleranza $tolerance)")
+    }
+
+    /** @return byte scaricati (0 se il file esiste già: resume). */
     private fun downloadTo(
         url: String,
         target: File,
@@ -546,5 +610,9 @@ class HlsDownloader(
         private const val UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+        /** Retry per segmento (vedi [downloadSegment]). */
+        private const val SEGMENT_ATTEMPTS = 4
+        private val SEGMENT_BACKOFF_MS = longArrayOf(600L, 2000L, 5000L)
     }
 }
