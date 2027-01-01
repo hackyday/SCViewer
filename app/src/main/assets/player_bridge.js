@@ -488,7 +488,15 @@
         if (waOk) { try { v.muted = false; v.volume = 1; } catch (e) {} }
         loadSavedOffset();
         scAudio.seeking = false; scAudio.lastSeek = 0;
-        if (scAudio.offsetKnown) alignExternalAudio(v, a); else { a.muted = true; applyAudioRoute(); }
+        if (scAudio.offsetKnown) {
+          alignExternalAudio(v, a);
+        } else {
+          // Play the candidate track muted at the video's current timestamp so
+          // the analyser can always measure the real offset on first playback.
+          a.muted = true; applyAudioRoute();
+          try { a.currentTime = Math.max(0, v.currentTime); } catch (e) {}
+          if (!v.paused) a.play().catch(function () {});
+        }
         console.log('scv audio ready v=' + v.currentTime.toFixed(2) + ' a=' + a.currentTime.toFixed(2) +
           ' off=' + scAudio.offset.toFixed(3) + ' known=' + scAudio.offsetKnown + ' wa=' + waOk);
         startCapture(v, a);
