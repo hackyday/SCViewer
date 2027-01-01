@@ -7,6 +7,10 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
+        // Mirror ufficiale Google di Maven Central — primo anche qui: i POM
+        // transitori dei plugin (es. gson per foojay-resolver) passano da
+        // Maven Central, che applica rate-limit agli IP dei datacenter (429).
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         gradlePluginPortal()
     }
