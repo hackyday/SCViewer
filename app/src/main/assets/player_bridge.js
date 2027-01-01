@@ -152,24 +152,24 @@
     tick: null, seeking: false, lastSeek: 0, lastLog: 0,
     offset: 0, offsetKnown: false, savedKey: null, rawKey: '', cap: null, capTries: 0,
     ctx: null, anV: null, anA: null, gV: null, gA: null,
-    netRetries: 0, mediaRetries: 0, failed: false
+    netRetries: 0, mediaRetries: 0, failed: false, audioStalled: false
   };
 
-  function applyScMute(b) {
-    var m = !!b;
-    if (scAudio.failed) {
-      var vf = scAudio.video || findJwVideo();
-      if (scAudio.gV) { try { scAudio.gV.gain.value = m ? 0 : 1; } catch (e) {} }
-      else if (vf) { try { vf.volume = m ? 0 : 1; vf.muted = m; } catch (e) {} }
-      return;
-    }
-    if (scAudio.gA) {
-      try { scAudio.gA.gain.value = m ? 0 : 1; } catch (e) {}
+  function applyAudioRoute() {
+    var muted = nativeMuteWanted === true;
+    var useSc = scAudio.offsetKnown && !scAudio.failed && !scAudio.audioStalled;
+    var vf = scAudio.video || findJwVideo();
+    if (scAudio.ctx && scAudio.gV && scAudio.gA) {
+      try { scAudio.gV.gain.value = (!useSc && !muted) ? 1 : 0; } catch (e) {}
+      try { scAudio.gA.gain.value = (useSc && !muted) ? 1 : 0; } catch (e) {}
+      try { if (vf) { vf.muted = false; vf.volume = 1; } } catch (e) {}
       try { if (scAudio.el) scAudio.el.muted = false; } catch (e) {}
     } else {
-      try { if (scAudio.el) scAudio.el.muted = m; } catch (e) {}
+      try { if (vf) { vf.muted = muted || useSc; vf.volume = (!muted && !useSc) ? 1 : 0; } } catch (e2) {}
+      try { if (scAudio.el) scAudio.el.muted = !useSc || muted; } catch (e3) {}
     }
   }
+  function applyScMute(b) { nativeMuteWanted = !!b; applyAudioRoute(); }
 
   function findJwVideo() {
     try {
@@ -194,70 +194,60 @@
     setTimeout(function () { scAudio.seeking = false; }, 1200);
   }
 
+  function alignExternalAudio(v, a) {
+    if (!v || !a || !scAudio.offsetKnown || scAudio.failed) return;
+    var desired = v.currentTime + scAudio.offset;
+    if (desired <= 0.05 || a.readyState < 1) { scAudio.audioStalled = true; applyAudioRoute(); return; }
+    if (Math.abs(a.currentTime - desired) > 0.18) {
+      scAudio.audioStalled = true; applyAudioRoute(); seekScAudio(desired);
+      setTimeout(function () {
+        if (scAudio.failed || !scAudio.offsetKnown || !scAudio.el) return;
+        var cv = scAudio.video || findJwVideo();
+        var target = cv ? cv.currentTime + scAudio.offset : desired;
+        if (a.readyState >= 2 && Math.abs(a.currentTime - target) <= 0.35) { scAudio.audioStalled = false; applyAudioRoute(); }
+      }, 1500);
+    } else { scAudio.audioStalled = false; applyAudioRoute(); }
+    if (!v.paused && a.paused && !scAudio.audioStalled && a.readyState >= 2) a.play().catch(function () {});
+  }
   function bindScVideo(v) {
     if (!v || scAudio.video === v) return;
-    scAudio.video = v;
-    try { if (!scAudio.ctx) v.volume = 0; } catch (e) {}
+    scAudio.video = v; applyAudioRoute();
     try {
-      v.addEventListener('volumechange', function () {
-        if (scAudio.failed) return;
-        if (scAudio.ctx) {
-          if (v.volume !== 1) v.volume = 1;
-        } else if (v.volume !== 0) {
-          v.volume = 0;
-        }
-      });
+      v.addEventListener('volumechange', applyAudioRoute);
       v.addEventListener('play', function () {
-        if (scAudio.el) {
-          var desired = v.currentTime + scAudio.offset;
-          if (desired > 0) {
-            seekScAudio(desired);
-            if (scAudio.el.paused) scAudio.el.play().catch(function () {});
-          }
-        }
+        if (scAudio.ctx && scAudio.ctx.state === 'suspended') scAudio.ctx.resume().catch(function () {});
+        if (scAudio.offsetKnown && scAudio.el && !scAudio.failed) alignExternalAudio(v, scAudio.el); else applyAudioRoute();
       });
       v.addEventListener('pause', function () { if (scAudio.el) scAudio.el.pause(); });
       v.addEventListener('seeking', function () {
-        if (scAudio.el) { scAudio.seeking = false; scAudio.lastSeek = 0; var d = v.currentTime + scAudio.offset; if (d > 0) seekScAudio(d); }
+        if (scAudio.el && scAudio.offsetKnown) { scAudio.audioStalled = true; applyAudioRoute(); scAudio.seeking = false; scAudio.lastSeek = 0; var d = v.currentTime + scAudio.offset; if (d > 0.05) seekScAudio(d); }
       });
-      v.addEventListener('seeked', function () {
-        if (scAudio.el) { scAudio.seeking = false; scAudio.lastSeek = 0; var d = v.currentTime + scAudio.offset; if (d > 0) seekScAudio(d); }
-      });
+      v.addEventListener('seeked', function () { if (scAudio.el && scAudio.offsetKnown) { scAudio.seeking = false; scAudio.lastSeek = 0; alignExternalAudio(v, scAudio.el); } });
       v.addEventListener('ratechange', function () { if (scAudio.el) scAudio.el.playbackRate = v.playbackRate; });
       v.addEventListener('ended', function () { if (scAudio.el) scAudio.el.pause(); });
     } catch (e) {}
   }
-
   function setupWebAudio(v, a) {
     if (scAudio.ctx) return true;
+    var ctx = null, srcV = null, srcA = null;
     try {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return false;
-      var ctx = new AC();
-      scAudio.ctx = ctx;
-      var srcV = ctx.createMediaElementSource(v);
-      var anV = ctx.createAnalyser();
-      anV.fftSize = 1024;
-      anV.smoothingTimeConstant = 0;
-      var gV = ctx.createGain();
-      gV.gain.value = 0;
+      var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return false;
+      ctx = new AC(); srcA = ctx.createMediaElementSource(a); srcV = ctx.createMediaElementSource(v);
+      var anV = ctx.createAnalyser(); anV.fftSize = 1024; anV.smoothingTimeConstant = 0;
+      var anA = ctx.createAnalyser(); anA.fftSize = 1024; anA.smoothingTimeConstant = 0;
+      var gV = ctx.createGain(), gA = ctx.createGain(), useSc = scAudio.offsetKnown;
+      gV.gain.value = useSc ? 0 : 1; gA.gain.value = (useSc && nativeMuteWanted !== true) ? 1 : 0;
       srcV.connect(anV); anV.connect(gV); gV.connect(ctx.destination);
-      var srcA = ctx.createMediaElementSource(a);
-      var anA = ctx.createAnalyser();
-      anA.fftSize = 1024;
-      anA.smoothingTimeConstant = 0;
-      var gA = ctx.createGain();
-      gA.gain.value = (nativeMuteWanted === true) ? 0 : 1;
       srcA.connect(anA); anA.connect(gA); gA.connect(ctx.destination);
-      scAudio.anV = anV; scAudio.anA = anA; scAudio.gV = gV; scAudio.gA = gA;
-      try { v.muted = false; v.volume = 1; } catch (e) {}
-      try { a.muted = false; } catch (e) {}
-      if (ctx.state === 'suspended') ctx.resume().catch(function () {});
-      console.log('scv wa ready state=' + ctx.state);
-      return true;
+      scAudio.ctx = ctx; scAudio.anV = anV; scAudio.anA = anA; scAudio.gV = gV; scAudio.gA = gA;
+      try { v.muted = false; v.volume = 1; } catch (e1) {} try { a.muted = false; } catch (e2) {}
+      if (ctx.state === 'suspended') ctx.resume().catch(function () {}); return true;
     } catch (e) {
-      console.log('scv wa setup failed ' + e);
-      return false;
+      try { if (srcV && ctx) srcV.connect(ctx.destination); } catch (e3) {}
+      try { if (srcA && ctx) srcA.connect(ctx.destination); } catch (e4) {}
+      try { if (v) { v.muted = false; v.volume = 1; } } catch (e5) {}
+      try { if (a) a.muted = true; } catch (e6) {}
+      console.log('scv wa setup failed ' + e); return false;
     }
   }
 
@@ -452,8 +442,16 @@
       document.body.appendChild(a);
       scAudio.el = a;
       a.addEventListener('seeking', function () { scAudio.seeking = true; });
-      a.addEventListener('seeked', function () { scAudio.seeking = false; });
-      var h = new Hls({ enableWorker: false });
+      a.addEventListener('seeked', function () {
+        scAudio.seeking = false;
+        if (scAudio.offsetKnown && a.readyState >= 2) { var v = scAudio.video || findJwVideo(); if (v && Math.abs(a.currentTime - (v.currentTime + scAudio.offset)) <= 0.35) { scAudio.audioStalled = false; applyAudioRoute(); } }
+      });
+      a.addEventListener('waiting', function () { scAudio.audioStalled = true; applyAudioRoute(); });
+      a.addEventListener('stalled', function () { scAudio.audioStalled = true; applyAudioRoute(); });
+      function onAudioReady() { if (scAudio.failed) return; var v = scAudio.video || findJwVideo(); if (v && scAudio.offsetKnown) { scAudio.seeking = false; scAudio.lastSeek = 0; alignExternalAudio(v, a); } else { scAudio.audioStalled = false; applyAudioRoute(); } }
+      a.addEventListener('canplay', onAudioReady); a.addEventListener('playing', onAudioReady);
+      a.addEventListener('error', function () { fallbackToVideoAudio('audio element error'); });
+      var h = new Hls({ enableWorker: false, manifestLoadingMaxRetry: 5, levelLoadingMaxRetry: 5, fragLoadingMaxRetry: 8, fragLoadingRetryDelay: 500, fragLoadingMaxRetryTimeout: 12000 });
       scAudio.hls = h;
       function fallbackToVideoAudio(reason) {
         if (scAudio.failed) return;
@@ -463,13 +461,7 @@
         try { if (scAudio.hls) scAudio.hls.destroy(); } catch (e) {}
         try { if (scAudio.el) { scAudio.el.pause(); scAudio.el.remove(); } } catch (e) {}
         scAudio.el = null;
-        var m = (nativeMuteWanted === true);
-        if (scAudio.gA) { try { scAudio.gA.gain.value = 0; } catch (e) {} }
-        if (scAudio.gV) { try { scAudio.gV.gain.value = m ? 0 : 1; } catch (e) {} }
-        var vf = scAudio.video || findJwVideo();
-        if (vf) {
-          try { vf.muted = m; vf.volume = m ? 0 : 1; } catch (e) {}
-        }
+        scAudio.audioStalled = true; applyAudioRoute();
       }
       h.on(Hls.Events.ERROR, function (ev, d) {
         if (!d || !d.fatal) return;
@@ -495,14 +487,11 @@
         var waOk = setupWebAudio(v, a);
         if (waOk) { try { v.muted = false; v.volume = 1; } catch (e) {} }
         loadSavedOffset();
-        scAudio.seeking = false;
-        scAudio.lastSeek = 0;
-        var desired = v.currentTime + scAudio.offset;
-        if (desired > 0.1) seekScAudio(desired);
-        if (!v.paused && desired > 0) a.play().catch(function () {});
+        scAudio.seeking = false; scAudio.lastSeek = 0;
+        if (scAudio.offsetKnown) alignExternalAudio(v, a); else { a.muted = true; applyAudioRoute(); }
         console.log('scv audio ready v=' + v.currentTime.toFixed(2) + ' a=' + a.currentTime.toFixed(2) +
           ' off=' + scAudio.offset.toFixed(3) + ' known=' + scAudio.offsetKnown + ' wa=' + waOk);
-        startCapture(v, a); // Verify/recalculate even a remote catalogue offset.
+        startCapture(v, a);
       }
       if (a.readyState >= 1) initialSync();
       else a.addEventListener('loadedmetadata', initialSync, { once: true });
@@ -521,12 +510,9 @@
           var tickDelta = tickNow - (scAudio.lastTickAt || tickNow);
           scAudio.lastTickAt = tickNow;
           var hardSeek = tickDelta > 400 ? 0.45 : 0.25;
-          if (!scAudio.ctx && v2.volume !== 0) v2.volume = 0;
           if (scAudio.ctx && scAudio.ctx.state !== 'running') scAudio.ctx.resume().catch(function () {});
-          if (v2.paused || v2.ended) {
-            if (!a.paused) a.pause();
-            return;
-          }
+          if (v2.paused || v2.ended) { if (!a.paused) a.pause(); return; }
+          if (!scAudio.offsetKnown) { applyAudioRoute(); return; }
           var desired = v2.currentTime + scAudio.offset;
           if (desired <= 0) {
             if (!a.paused) a.pause();
@@ -539,12 +525,12 @@
           var targetRate = baseRate;
           if (a.readyState >= 1 && !scAudio.seeking) {
             if (Math.abs(diff) > hardSeek) {
-              seekScAudio(desired);
+              scAudio.audioStalled = true; applyAudioRoute(); seekScAudio(desired);
             } else if (diff < -0.05) {
               targetRate = baseRate * 1.05;
             } else if (diff > 0.05) {
               targetRate = baseRate * 0.95;
-            }
+            } else if (scAudio.audioStalled) { scAudio.audioStalled = false; applyAudioRoute(); }
           }
           if (Math.abs(a.playbackRate - targetRate) > 0.001) {
             a.playbackRate = targetRate;
