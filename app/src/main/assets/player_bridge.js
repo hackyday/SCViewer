@@ -261,6 +261,14 @@
     }
   }
 
+  function notifyActiveSyncOffset(key, value, source) {
+    try {
+      if (typeof AndroidJs !== 'undefined' && AndroidJs.setActiveSyncOffset) {
+        AndroidJs.setActiveSyncOffset(key, value, source || 'unknown');
+      }
+    } catch (e) {}
+  }
+
   function loadSavedOffset() {
     scAudio.savedKey = null;
     scAudio.rawKey = '';
@@ -277,7 +285,14 @@
         if (isFinite(nVal) && Math.abs(nVal) <= 15 && Math.abs(nVal) > 0.001) {
           scAudio.offset = nVal;
           scAudio.offsetKnown = true;
-          console.log('scv offset loaded native ' + nVal.toFixed(3));
+          var source = 'native_cache';
+          try {
+            if (typeof AndroidJs !== 'undefined' && AndroidJs.getSyncOffsetSource) {
+              source = AndroidJs.getSyncOffsetSource(key) || source;
+            }
+          } catch (e0) {}
+          notifyActiveSyncOffset(key, nVal, source);
+          console.log('scv offset loaded native ' + nVal.toFixed(3) + ' source=' + source);
           return true;
         }
       }
@@ -290,6 +305,7 @@
           scAudio.offset = val;
           scAudio.offsetKnown = true;
           try { if (typeof AndroidJs !== 'undefined' && AndroidJs.saveSyncOffset) AndroidJs.saveSyncOffset(key, val); } catch (e2) {}
+          notifyActiveSyncOffset(key, val, 'web_local_cache');
           console.log('scv offset loaded ' + val.toFixed(3));
           return true;
         }
@@ -311,16 +327,17 @@
   function captureFailed(msg) {
     console.log(msg);
     scAudio.cap = null;
-    if (!scAudio.offsetKnown && (scAudio.capTries || 0) < 4) {
+    if ((scAudio.capTries || 0) < 4) {
       setTimeout(function () {
         var v = scAudio.video || findJwVideo();
-        if (v && scAudio.el && !scAudio.offsetKnown) startCapture(v, scAudio.el);
+        if (v && scAudio.el) startCapture(v, scAudio.el);
       }, 4000);
     }
   }
 
   function startCapture(v, a) {
-    if (scAudio.cap || scAudio.offsetKnown) return;
+    // Always measure, even when a catalogue/device offset is available.
+    if (scAudio.cap) return;
     scAudio.capTries = (scAudio.capTries || 0) + 1;
     var BIN = 0.02, MAXB = 1000; // 20s (più affidabile sui film con intro lunga/silenziosa)
     var cap = {
@@ -399,7 +416,10 @@
     scAudio.offset = off;
     scAudio.offsetKnown = true;
     if (scAudio.savedKey) { try { window.localStorage.setItem(scAudio.savedKey, String(off)); } catch (e) {} }
-    if (scAudio.rawKey) { try { if (typeof AndroidJs !== 'undefined' && AndroidJs.saveSyncOffset) AndroidJs.saveSyncOffset(scAudio.rawKey, off); } catch (e) {} }
+    if (scAudio.rawKey) {
+      try { if (typeof AndroidJs !== 'undefined' && AndroidJs.saveSyncOffset) AndroidJs.saveSyncOffset(scAudio.rawKey, off); } catch (e) {}
+      notifyActiveSyncOffset(scAudio.rawKey, off, 'calculated');
+    }
     scAudio.seeking = false;
     scAudio.lastSeek = 0;
     var v2 = scAudio.video || findJwVideo();
@@ -482,7 +502,7 @@
         if (!v.paused && desired > 0) a.play().catch(function () {});
         console.log('scv audio ready v=' + v.currentTime.toFixed(2) + ' a=' + a.currentTime.toFixed(2) +
           ' off=' + scAudio.offset.toFixed(3) + ' known=' + scAudio.offsetKnown + ' wa=' + waOk);
-        if (!scAudio.offsetKnown) startCapture(v, a);
+        startCapture(v, a); // Verify/recalculate even a remote catalogue offset.
       }
       if (a.readyState >= 1) initialSync();
       else a.addEventListener('loadedmetadata', initialSync, { once: true });
