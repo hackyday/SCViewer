@@ -413,10 +413,7 @@
     scAudio.seeking = false;
     scAudio.lastSeek = 0;
     var v2 = scAudio.video || findJwVideo();
-    if (v2) {
-      var desired = v2.currentTime + off;
-      if (desired > 0.05) seekScAudio(desired);
-    }
+    if (v2 && scAudio.el) alignExternalAudio(v2, scAudio.el);
     console.log('scv offset found ' + off.toFixed(3) + ' score=' + bestScore.toFixed(3) + ' bins=' + nV);
   }
 
