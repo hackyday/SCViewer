@@ -83,6 +83,22 @@
             android:textColor="@color/white"
             android:textSize="14sp"
             android:textStyle="bold" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/playerMore"
+            android:layout_width="48dp"
+            android:layout_height="44dp"
+            android:background="@drawable/player_focus"
+            android:gravity="center"
+            android:text="⋮"
+            android:textColor="@color/white"
+            android:textSize="28sp"
+            android:contentDescription="More options" />
     </LinearLayout>
 
     <LinearLayout
