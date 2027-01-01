@@ -31,6 +31,8 @@ class App : Application(), Configuration.Provider {
         // Coda download offline: caricata subito così UI e service vedono lo
         // stato persistito anche se l'Activity non è ancora partita.
         com.scviewer.fire.network.SyncOffsetStore.init(this)
+        com.scviewer.fire.network.AudioOffsetCatalog.init(this)
+        com.scviewer.fire.network.AudioOffsetCatalog.refreshOnStartup()
         com.scviewer.fire.download.DownloadManager.init(this)
 
         // Telemetria anonima PostHog (no-op se POSTHOG_API_KEY non configurata).
