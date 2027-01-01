@@ -14,6 +14,15 @@ val posthogApiKey: String = localProps.getProperty("POSTHOG_API_KEY")
     ?: System.getenv("POSTHOG_API_KEY")
     ?: ""
 
+// Firma della release con UN keystore esplicito passato da riga di comando
+// (-PscKeystore=/percorso/debug.keystore, password android / alias
+// androiddebugkey). Il file NON va mai committato nel repo (pubblico):
+// la chiave resta fuori e le release restano firmate con LA STESSA chiave —
+// Android rifiuta l'update se la firma cambia. Senza la property si cade
+// sul debug keystore di default (~/.android/debug.keystore), come prima.
+val scKeystore: String? = (project.findProperty("scKeystore") as String?)
+    ?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.scviewer.fire"
     compileSdk = 34
@@ -46,6 +55,17 @@ android {
         vectorDrawables { useSupportLibrary = true }
     }
 
+    signingConfigs {
+        if (scKeystore != null) {
+            create("sc") {
+                storeFile = rootProject.file(scKeystore)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -55,8 +75,15 @@ android {
                 "proguard-rules.pro"
             )
             // Self-signed debug-style build for easy sideload on Fire TV.
-            // For real release signing, replace with a keystore config.
-            signingConfig = signingConfigs.getByName("debug")
+            // Con -PscKeystore=<path> si usa quel keystore (stesso alias/
+            // password di un debug keystore standard): la firma resta
+            // stabile fra sandbox/PC e gli update sopra vecchie build
+            // continuano a essere accettati.
+            signingConfig = if (scKeystore != null) {
+                signingConfigs.getByName("sc")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"
