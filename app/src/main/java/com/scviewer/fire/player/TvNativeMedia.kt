@@ -53,6 +53,8 @@ object TvNativeMedia {
     private const val MOVY_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    /** Larghezza massima decodificabile in hardware sullo stick (1080p). */
+    private const val MAX_DECODE_WIDTH = 1920
 
     data class Result(
         val source: MediaSource,
@@ -93,6 +95,14 @@ object TvNativeMedia {
             .build()
     }
 
+    /** Sorgente master SC standard (720p, audio ITA già allineato): parte
+     *  subito, senza risolvere Movy. */
+    fun scSource(masterUrl: String, domain: String): Result {
+        val src = HlsMediaSource.Factory(dataSourceFactory(scClient, scHeaders(domain)))
+            .createMediaSource(MediaItem.fromUri(masterUrl))
+        return Result(src, "sc")
+    }
+
     /** Bloccante (rete): chiamare da un thread IO. */
     fun build(
         masterUrl: String,
@@ -102,16 +112,18 @@ object TvNativeMedia {
         syncKey: String,
         cap: Int
     ): Result {
-        val scSource = HlsMediaSource.Factory(dataSourceFactory(scClient, scHeaders(domain)))
-            .createMediaSource(MediaItem.fromUri(masterUrl))
+        val scSource = scSource(masterUrl, domain).source
         if (movyRequest == null || masterText.isBlank() || syncKey.isBlank()) {
             return Result(scSource, "sc")
         }
 
         val movy = runCatching { MovyResolver.resolve(movyRequest) }.getOrNull()
             ?: return Result(scSource, "sc")
+        // Il decoder hardware dello stick arriva a 1920 di larghezza: le
+        // varianti "1080p larghe" (es. 2160x1080) fanno fallire l'init del
+        // decoder — filtra anche per larghezza.
         val best = movy.variants
-            .filter { it.width > 0 && it.height in 1..cap }
+            .filter { it.width in 1..MAX_DECODE_WIDTH && it.height in 1..cap }
             .maxByOrNull { it.height } ?: return Result(scSource, "sc")
         val scBest = bestHeight(masterText)
         if (best.height <= scBest) return Result(scSource, "sc")
@@ -217,7 +229,7 @@ object TvNativeMedia {
      * Bloccante: chiamare da un thread IO. Null se non misurabile.
      */
     fun measureOffset(probe: Probe, cacheRoot: java.io.File, domain: String): Double? {
-        val work = java.io.File(cacheRoot, "tv_sync_probe").apply {
+        val work = java.io.File(cacheRoot, "tv_sync_probe_${System.nanoTime()}").apply {
             deleteRecursively(); mkdirs()
         }
         return try {
@@ -261,6 +273,9 @@ object TvNativeMedia {
     /** Prima ~[maxSec] secondi di una media playlist, con nomi file locali
      * (stesso schema di HlsDownloader → leggibile da AudioSyncMatcher). */
     private fun parsePlan(text: String, base: String, prefix: String, maxSec: Double): LocalPlan? {
+        // Byte-range: i segmenti sono porzioni dello stesso file, i nomi
+        // locali non li rappresenterebbero → misura non supportata.
+        if (text.contains("#EXT-X-BYTERANGE")) return null
         val out = StringBuilder()
         val segs = ArrayList<Pair<String, String>>()
         val extras = ArrayList<Pair<String, String>>()

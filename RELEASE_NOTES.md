@@ -1,20 +1,19 @@
-# SC Viewer v1.11.2
+# SC Viewer v1.11.3
 
-Player nativo su Fire TV (niente più lag, audio sempre presente e sincronizzato) e segnalazioni direttamente dall'app.
+Sistemato il player nativo su Fire TV: parte subito, non si blocca più e il tasto OK non chiude il film.
 
-## Player Fire TV — nativo, sincronizzato, senza lag
-- Su Fire TV / Android TV il player non usa più il WebView con due player separati: ora è **ExoPlayer nativo** con il video Movy 1080p e l'audio italiano di StreamingCommunity in **un unico clock**.
-- Addio fuori sincrono: l'offset tra le due tracce (intro diverse) viene applicato tagliando l'inizio della traccia in anticipo, esattamente come nel player offline dei download.
-- Quando l'offset non è ancora noto, la riproduzione parte subito con lo stream SC 720p (audio ITA già allineato) e in background viene misurato l'offset sui primi ~34 secondi: appena pronto si passa automaticamente a Movy 1080p mantenendo la posizione.
-- Niente più audio muto o che sparisce: una sola traccia audio nel player, decodifica hardware del video.
-- Restano tutti i controlli: D-pad con anello di fuoco, play/pausa, ±10s, scrub coi tasti media, skip intro, card prossimo episodio, lingua, muto, resume, segnalazione "audio fuori sincrono".
-- Telefono e modalità Sito restano invariati.
+## Player Fire TV — fix
+- **Avvio immediato**: il film parte subito con lo stream StreamingCommunity (audio ITA già allineato); la ricerca di Movy 1080p e dell'offset avviene in background e poi passa alla sorgente migliore senza interrompere (prima si aspettavano 20-35 s).
+- **Niente più schermata nera dopo il passaggio a Movy**: il passaggio mantiene lo stato play/pausa scelto dall'utente.
+- **Titoli che non partivano** (varianti video "1080p larghe" tipo 2160×1080, che il decoder hardware dello stick rifiuta): ora sono escluse dalla scelta, il video parte.
+- **Errore in riproduzione**: se la sorgente fusa Movy+SC non è decodificabile o la rete cade, si torna automaticamente allo stream SC alla stessa posizione; se non parte nemmeno, si usa il player classico.
+- **Il tasto OK non chiude più il player**: dopo che i controlli spariscono e ricompaiono, il fuoco resta sul controllo giusto (prima finiva su "Back to Browse").
+- Comandi premuti durante l'avvio non vengono più persi; la WebView non copre più il video; il player in background non salva più posizioni sbagliate.
 
 ## Segnalazioni — problema o idea direttamente dall'app
 - Impostazioni SCtv (telefono): voce **"Segnala problema / Suggerisci funzione"** nella schermata "Altro e Impostazioni".
 - Dialog Impostazioni nativo (TV/Fire TV e telefono): pulsante **"Segnala un problema o suggerisci una funzione"**.
 - Dialog condiviso: scegli "Segnala un problema" o "Suggerisci una funzione", scrivi il testo e invia con conferma.
 - La segnalazione arriva a PostHog come evento `feedback_report` con tipo (bug | feature), messaggio (max 4000 caratteri) e i campi automatici (device, versione app).
-- Se la telemetria non è configurata nella build, il dialog lo dice e non invia nulla.
 
 Installazione: scarica `app-release.apk` dalla release e installalo sopra la versione attuale (nessuna disinstallazione).

@@ -414,6 +414,9 @@ object StreamResolver {
                 // UA desktop: parte del fingerprint della sessione sito —
                 // l'embed vixcloud si comporta come nel player web.
                 settings.userAgentString = SCWebViewClient.DESKTOP_UA
+                // INVISIBLE (non GONE): il layout e il timer JS girano ancora,
+                // ma l'embed non copre mai il player quando l'host è la radice.
+                visibility = android.view.View.INVISIBLE
             }
             // Il main-frame dell'embed va servito via OkHttp: come top-level
             // navigation Chromium manda Sec-Fetch-Dest: document e vixcloud

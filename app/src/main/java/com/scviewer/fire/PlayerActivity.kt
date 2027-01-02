@@ -44,6 +44,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.widget.ProgressBar
@@ -184,6 +185,9 @@ class PlayerActivity : Activity() {
             nextCancel.takeIf { nextCard.visibility == View.VISIBLE }
         )
     private var focusIdx = 0
+    /** Controlli nascosti dall'auto-hide: al ritorno il fuoco va ripristinato
+     *  sull'ultimo controllo (non su "Back to Browse" scelto dal framework). */
+    private var restoreFocusAfterHide = false
 
     private val hideRunnable = Runnable { if (playing) hideControls() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -253,6 +257,12 @@ class PlayerActivity : Activity() {
     private var exo: ExoPlayer? = null
     private var exoView: PlayerView? = null
     private var exoReadySent = false
+    /** Comandi arrivati mentre ExoPlayer si sta ancora preparando. */
+    private val pendingNativeCalls = ArrayList<String>()
+    private var nativeMasterUrl = ""
+    private var nativeDomain = ""
+    private var nativeMode = "sc"
+    private var nativeRecoveryTried = false
 
     /** Tick del player nativo: posizione → onDirectTime (barra, resume,
      *  skip intro, next card, salvataggio progresso). */
@@ -1299,6 +1309,12 @@ class PlayerActivity : Activity() {
             nativeCall(p, call)
             return
         }
+        if (nativeTv) {
+            // Player nativo in avvio: il comando non va perso (né alla WebView
+            // vuota) — viene applicato appena ExoPlayer esiste.
+            pendingNativeCalls.add(call)
+            return
+        }
         web.evaluateJavascript(
             "try{window.__sctvPlayer&&__sctvPlayer.$call}catch(e){}", null
         )
@@ -1310,7 +1326,12 @@ class PlayerActivity : Activity() {
      *  cambiano), eseguita su ExoPlayer. */
     private fun nativeCall(p: ExoPlayer, call: String) {
         when {
-            call == "play()" -> p.play()
+            call == "play()" -> {
+                // A fine riproduzione ExoPlayer resta su STATE_ENDED: play()
+                // da solo non riparte, serve seekTo(0) (come faceva JW).
+                if (p.playbackState == Player.STATE_ENDED) p.seekTo(0)
+                p.play()
+            }
             call == "pause()" -> p.pause()
             call.startsWith("seek(") -> {
                 val sec = call.removePrefix("seek(").substringBefore(")").toIntOrNull() ?: return
@@ -1332,46 +1353,68 @@ class PlayerActivity : Activity() {
         directMuted = false
         updateMuteLabel()
         scope.launch {
-            val domain = DomainHome()
-            val host = web.parent as? ViewGroup
-            val masterUrl = com.scviewer.fire.cast.StreamResolver.resolveMasterFromEmbed(
-                this@PlayerActivity, host, embedUrl, domain, currentLang
-            )
-            if (masterUrl.isNullOrBlank()) {
-                Log.w("Player", "TV nativo: master SC non risolta → fallback WebView")
-                fallbackToWebEmbed()
-                return@launch
-            }
-            val masterText = withContext(Dispatchers.IO) {
-                com.scviewer.fire.cast.StreamResolver.fetchText(masterUrl, domain)
-            }.orEmpty()
-            val res = withContext(Dispatchers.IO) {
-                com.scviewer.fire.player.TvNativeMedia.build(
-                    masterUrl, masterText, domain,
-                    HlsRewriter.movyRequest, HlsRewriter.syncKey, HlsRewriter.maxHeightOverride
+            try {
+                val domain = DomainHome()
+                val host = web.parent as? ViewGroup
+                // Copie locali: onDestroy di una vecchia istanza azzera i campi
+                // statici di HlsRewriter (syncKey/movyRequest).
+                val movyReq = HlsRewriter.movyRequest
+                val syncKey = HlsRewriter.syncKey
+                val cap = HlsRewriter.maxHeightOverride
+                val masterUrl = com.scviewer.fire.cast.StreamResolver.resolveMasterFromEmbed(
+                    this@PlayerActivity, host, embedUrl, domain, currentLang
                 )
-            }
-            attachNativePlayer(res)
-            // Offset non ancora noto: si ascolta lo stream SC e in background
-            // si misura l'offset (prime ~34s delle due tracce). Se la misura
-            // riesce si passa subito a Movy 1080p + audio ITA.
-            val probe = res.probe
-            if (probe != null && HlsRewriter.syncKey.isNotBlank()) {
-                scope.launch {
-                    val off = withContext(Dispatchers.IO) {
-                        com.scviewer.fire.player.TvNativeMedia.measureOffset(probe, cacheDir, domain)
-                    }
-                    if (off == null) return@launch
-                    com.scviewer.fire.network.SyncOffsetStore.put(HlsRewriter.syncKey, off)
-                    Log.i("Player", "TV nativo: offset misurato ${"%.3f".format(off)}s → Movy ${probe.movyHeight}p")
-                    val merged = withContext(Dispatchers.IO) {
-                        com.scviewer.fire.player.TvNativeMedia.build(
-                            masterUrl, masterText, domain,
-                            HlsRewriter.movyRequest, HlsRewriter.syncKey, HlsRewriter.maxHeightOverride
-                        )
-                    }
-                    if (merged.mode == "movy+sc") switchNativeSource(merged, off)
+                if (masterUrl.isNullOrBlank()) {
+                    Log.w("Player", "TV nativo: master SC non risolta → fallback WebView")
+                    fallbackToWebEmbed()
+                    return@launch
                 }
+                nativeMasterUrl = masterUrl
+                nativeDomain = domain
+                // 1. PARTE SUBITO la master SC (audio ITA già allineato): la
+                //    risoluzione Movy/offset non deve ritardare il primo frame.
+                attachNativePlayer(
+                    com.scviewer.fire.player.TvNativeMedia.scSource(masterUrl, domain)
+                )
+                val masterText = withContext(Dispatchers.IO) {
+                    com.scviewer.fire.cast.StreamResolver.fetchText(masterUrl, domain)
+                }.orEmpty()
+                // 2. In background: Movy con offset noto, oppure misura offset.
+                scope.launch {
+                    try {
+                        val res = withContext(Dispatchers.IO) {
+                            com.scviewer.fire.player.TvNativeMedia.build(
+                                masterUrl, masterText, domain, movyReq, syncKey, cap
+                            )
+                        }
+                        if (res.mode == "movy+sc") {
+                            switchNativeSource(res, res.offsetSec)
+                            return@launch
+                        }
+                        val probe = res.probe ?: return@launch
+                        if (syncKey.isBlank()) return@launch
+                        // Lascia stabilizzare lo stream SC prima di saturare
+                        // la banda con i ~34s di probe.
+                        delay(3000)
+                        val off = withContext(Dispatchers.IO) {
+                            com.scviewer.fire.player.TvNativeMedia.measureOffset(probe, cacheDir, domain)
+                        }
+                        if (off == null) return@launch
+                        com.scviewer.fire.network.SyncOffsetStore.put(syncKey, off)
+                        Log.i("Player", "TV nativo: offset misurato ${"%.3f".format(off)}s → Movy ${probe.movyHeight}p")
+                        val merged = withContext(Dispatchers.IO) {
+                            com.scviewer.fire.player.TvNativeMedia.build(
+                                masterUrl, masterText, domain, movyReq, syncKey, cap
+                            )
+                        }
+                        if (merged.mode == "movy+sc") switchNativeSource(merged, off)
+                    } catch (t: Throwable) {
+                        Log.w("Player", "TV nativo: misura offset fallita: ${t.message}")
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w("Player", "TV nativo fallito: ${t.message} → fallback WebView", t)
+                fallbackToWebEmbed()
             }
         }
     }
@@ -1381,8 +1424,11 @@ class PlayerActivity : Activity() {
     private fun switchNativeSource(res: com.scviewer.fire.player.TvNativeMedia.Result, offsetSec: Double) {
         val p = exo ?: return
         if (isFinishing || isDestroyed) return
-        val wasPlaying = p.isPlaying
+        // playWhenReady (intento utente) non isPlaying (false durante un buffer).
+        val wasPlaying = p.playWhenReady
         val target = (p.currentPosition - (offsetSec * 1000).toLong()).coerceAtLeast(0L)
+        nativeMode = res.mode
+        nativeRecoveryTried = false
         p.setMediaSource(res.source)
         p.seekTo(target)
         p.prepare()
@@ -1394,6 +1440,14 @@ class PlayerActivity : Activity() {
 
     private fun fallbackToWebEmbed() {
         nativeTv = false
+        pendingNativeCalls.clear()
+        handler.removeCallbacks(exoTick)
+        exoView?.player = null
+        exoView?.let { v -> (v.parent as? ViewGroup)?.removeView(v) }
+        exoView = null
+        exo?.release()
+        exo = null
+        web.visibility = View.VISIBLE
         web.loadUrl(embedUrl, mapOf("Referer" to DomainHome().trimEnd('/') + "/"))
     }
 
@@ -1413,6 +1467,9 @@ class PlayerActivity : Activity() {
             )
         )
         exoView = pv
+        // La WebView (vuota) resta sotto: GONE per non coprire la SurfaceView.
+        web.visibility = View.GONE
+        nativeMode = res.mode
         val p = ExoPlayer.Builder(this).build()
         exo = p
         pv.player = p
@@ -1425,7 +1482,8 @@ class PlayerActivity : Activity() {
                     emitNativeEvent(
                         JSONObject().put("t", "ready").put(
                             "snapshot",
-                            JSONObject().put("state", "playing").put("mute", directMuted)
+                            JSONObject().put("state", if (p.isPlaying) "playing" else "paused")
+                                .put("mute", directMuted)
                         )
                     )
                 } else if (state == Player.STATE_ENDED) {
@@ -1445,11 +1503,37 @@ class PlayerActivity : Activity() {
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.w("Player", "TV nativo: errore ${error.errorCodeName}: ${error.message}")
-                emitNativeEvent(JSONObject().put("t", "error").put("msg", error.message ?: ""))
+                if (!nativeRecoveryTried && nativeMode == "movy+sc" && nativeMasterUrl.isNotBlank()) {
+                    // Sorgente fusa non decodificabile/irraggiungibile: si torna
+                    // allo stream SC (allineato di suo) alla stessa posizione.
+                    nativeRecoveryTried = true
+                    val offMs = ((activeSyncOffsetSec ?: 0.0) * 1000).toLong()
+                    val target = (p.currentPosition + offMs).coerceAtLeast(0L)
+                    Log.i("Player", "TV nativo: recovery → master SC @ ${target / 1000}s")
+                    nativeMode = "sc"
+                    p.setMediaSource(
+                        com.scviewer.fire.player.TvNativeMedia
+                            .scSource(nativeMasterUrl, nativeDomain).source
+                    )
+                    p.seekTo(target)
+                    p.prepare()
+                    p.playWhenReady = true
+                } else if (!exoReadySent) {
+                    // Mai partito: si torna al player WebView (embed).
+                    fallbackToWebEmbed()
+                } else {
+                    emitNativeEvent(JSONObject().put("t", "error").put("msg", error.message ?: ""))
+                }
             }
         })
         p.prepare()
         p.playWhenReady = true
+        // Comandi arrivati durante l'avvio (es. pausa o mute premuti subito).
+        if (pendingNativeCalls.isNotEmpty()) {
+            val calls = pendingNativeCalls.toList()
+            pendingNativeCalls.clear()
+            calls.forEach { nativeCall(p, it) }
+        }
         handler.postDelayed(exoTick, 500L)
     }
 
@@ -1941,10 +2025,15 @@ class PlayerActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::web.isInitialized) web.onResume()
+        if (exo != null) {
+            handler.removeCallbacks(exoTick)
+            handler.postDelayed(exoTick, 500L)
+        }
     }
 
     override fun onStop() {
         // Niente audio in background dopo HOME o cambio app.
+        handler.removeCallbacks(exoTick)
         exo?.pause()
         if (::web.isInitialized) {
             if (::jsBridge.isInitialized) jsBridge.requestPause()
@@ -1958,6 +2047,9 @@ class PlayerActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        exoView?.player = null
+        exoView?.let { v -> (v.parent as? ViewGroup)?.removeView(v) }
+        exoView = null
         exo?.release()
         exo = null
         HlsRewriter.movyRequest = null
@@ -1992,6 +2084,32 @@ class PlayerActivity : Activity() {
         val order = focusOrder
         if (order.isEmpty()) focusIdx = 0
         else focusIdx = focusIdx.coerceIn(0, order.size - 1)
+        // TV: il fuoco Android può essere caduto su "Back to Browse" (primo
+        // view focusabile del layout) → OK chiudeva il player per sbaglio.
+        // Allinea focusIdx al view REALMENTE fuocato; se il fuoco non è su
+        // nessun controllo lo sposta sul Play.
+        if (!isPhoneMode) {
+            val cur = window?.currentFocus
+            val ix = order.indexOfFirst { it === cur }
+            if (restoreFocusAfterHide) {
+                // Controlli di nuovo visibili dopo l'auto-hide: il framework
+                // può aver spostato il fuoco su "Back to Browse" (primo view
+                // del layout) → OK chiuderebbe il player. Rimetti il fuoco
+                // sull'ultimo controllo usato (focusIdx).
+                restoreFocusAfterHide = false
+                val target = order.getOrNull(focusIdx)
+                if (target != null && target !== cur) target.requestFocus()
+                if (ix >= 0 && ix != 0) focusIdx = ix
+            } else if (ix >= 0) {
+                focusIdx = ix
+            } else {
+                val pi = order.indexOfFirst { it === playBtn }
+                if (pi >= 0) {
+                    focusIdx = pi
+                    order[pi].requestFocus()
+                }
+            }
+        }
         handler.removeCallbacks(hideRunnable)
         if (playing) handler.postDelayed(hideRunnable, 4000)
     }
@@ -2003,6 +2121,7 @@ class PlayerActivity : Activity() {
         bottomBar.visibility = View.GONE
         if (!skipAvailable) skipBtn.visibility = View.GONE
         nextCard.visibility = View.GONE
+        if (!isPhoneMode) restoreFocusAfterHide = true
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -2055,7 +2174,14 @@ class PlayerActivity : Activity() {
             // fuocabile → OK non può più fare seek per sbaglio.
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER ->
                 if (scrubActive) commitScrub()
-                else focusOrder.getOrNull(focusIdx)?.performClick()
+                else {
+                    // Il controllo REALMENTE fuocato (anello visibile) vince:
+                    // focusIdx può essere rimasto indietro dopo un hide/show.
+                    val cur = window?.currentFocus
+                    val target = focusOrder.firstOrNull { it === cur }
+                        ?: focusOrder.getOrNull(focusIdx)
+                    target?.performClick()
+                }
             else -> return super.dispatchKeyEvent(event)
         }
         return true
