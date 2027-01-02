@@ -154,13 +154,5 @@
     <string name="download_failed">Download non riuscito: %s</string>
     <string name="download_offline_missing">File offline non disponibile: riscarica il titolo</string>
     <string name="download_offline_error">Riproduzione offline non riuscita (%s)</string>
-
-    <!-- Popup "Cosa c\'è di nuovo" (ChangelogManager): body della release
-         GitHub mostrato al primo avvio di ogni nuova versione -->
-    <string name="changelog_title">SC Viewer %s — cosa c\'è di nuovo</string>
-    <string name="changelog_ok">OK</string>
-
-    <!-- Cast: errore visibile a sessione fallita (prima solo logcat) -->
-    <string name="cast_session_failed">Cast: connessione al receiver non riuscita (codice %s). Verifica che TV e telefono siano sulla stessa rete Wi-Fi.</string>
 </resources>
 

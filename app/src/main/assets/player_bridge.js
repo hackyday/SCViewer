@@ -68,9 +68,7 @@
     try { p.setMute(false); } catch (e) {}            // nogui parte muted
     try {
       p.on('time', function (e) {
-        // ts = wall-clock dell'emissione: il nativo scarta gli eventi generati
-        // prima di un seek (arrivano dopo per lag con la posizione vecchia).
-        send({ t: 'time', pos: e.position, dur: p.getDuration(), ts: Date.now() });
+        send({ t: 'time', pos: e.position, dur: p.getDuration() });
       });
     } catch (e2) {}
     try {
@@ -152,23 +150,35 @@
     tick: null, seeking: false, lastSeek: 0, lastLog: 0,
     offset: 0, offsetKnown: false, savedKey: null, rawKey: '', cap: null, capTries: 0,
     ctx: null, anV: null, anA: null, gV: null, gA: null,
-    netRetries: 0, mediaRetries: 0, failed: false
+    netRetries: 0, mediaRetries: 0, failed: false, audioStalled: false
   };
 
-  function applyScMute(b) {
-    var m = !!b;
-    if (scAudio.failed) {
-      var vf = scAudio.video || findJwVideo();
-      if (scAudio.gV) { try { scAudio.gV.gain.value = m ? 0 : 1; } catch (e) {} }
-      else if (vf) { try { vf.volume = m ? 0 : 1; vf.muted = m; } catch (e) {} }
-      return;
-    }
-    if (scAudio.gA) {
-      try { scAudio.gA.gain.value = m ? 0 : 1; } catch (e) {}
-      try { if (scAudio.el) scAudio.el.muted = false; } catch (e) {}
+  // Route audio only after the Italian track has a verified timeline offset.
+  // Until then keep the audio muxed in the Movy video audible; this avoids
+  // both silence and an audible English/Italian desync during correlation.
+  function applyAudioRoute() {
+    var muted = nativeMuteWanted === true;
+    var useSc = !scAudio.failed && !!scAudio.el;
+    var vf = scAudio.video || findJwVideo();
+    if (scAudio.ctx && scAudio.gV && scAudio.gA) {
+      try { scAudio.gV.gain.value = (!useSc && !muted) ? 1 : 0; } catch (e) {}
+      try { scAudio.gA.gain.value = (useSc && !muted) ? 1 : 0; } catch (e2) {}
+      try { if (vf) { vf.muted = false; vf.volume = 1; } } catch (e3) {}
+      try { if (scAudio.el) scAudio.el.muted = false; } catch (e4) {}
     } else {
-      try { if (scAudio.el) scAudio.el.muted = m; } catch (e) {}
+      try {
+        if (vf) {
+          vf.muted = muted || useSc;
+          vf.volume = (!muted && !useSc) ? 1 : 0;
+        }
+      } catch (e5) {}
+      try { if (scAudio.el) scAudio.el.muted = !useSc || muted; } catch (e6) {}
     }
+  }
+
+  function applyScMute(b) {
+    nativeMuteWanted = !!b;
+    applyAudioRoute();
   }
 
   function findJwVideo() {
@@ -194,34 +204,76 @@
     setTimeout(function () { scAudio.seeking = false; }, 1200);
   }
 
+  function alignExternalAudio(v, a) {
+    if (!v || !a || scAudio.failed) return;
+    var desired = v.currentTime + scAudio.offset;
+    if (desired <= 0.05) {
+      scAudio.audioStalled = true;
+      applyAudioRoute();
+      return;
+    }
+    if (a.readyState < 1) {
+      scAudio.audioStalled = true;
+      applyAudioRoute();
+      return;
+    }
+    var diff = Math.abs(a.currentTime - desired);
+    if (diff > 0.18) {
+      // Keep the muxed audio audible until the external track has actually
+      // landed on the corresponding timestamp.
+      scAudio.audioStalled = true;
+      applyAudioRoute();
+      seekScAudio(desired);
+      setTimeout(function () {
+        if (scAudio.failed || !scAudio.el) return;
+        var vNow = scAudio.video || findJwVideo();
+        var target = vNow ? vNow.currentTime + scAudio.offset : desired;
+        if (a.readyState >= 2 && Math.abs(a.currentTime - target) <= 0.35) {
+          scAudio.audioStalled = false;
+          applyAudioRoute();
+        }
+      }, 1500);
+    } else {
+      scAudio.audioStalled = false;
+      applyAudioRoute();
+    }
+    if (!v.paused && a.paused && !scAudio.audioStalled && a.readyState >= 2) {
+      a.play().catch(function () {});
+    }
+  }
+
   function bindScVideo(v) {
     if (!v || scAudio.video === v) return;
     scAudio.video = v;
-    try { if (!scAudio.ctx) v.volume = 0; } catch (e) {}
+    applyAudioRoute();
     try {
       v.addEventListener('volumechange', function () {
-        if (scAudio.failed) return;
-        if (scAudio.ctx) {
-          if (v.volume !== 1) v.volume = 1;
-        } else if (v.volume !== 0) {
-          v.volume = 0;
-        }
+        // JW may rewrite volume after a quality/track switch. Re-apply the
+        // selected source without changing the user's mute preference.
+        applyAudioRoute();
       });
       v.addEventListener('play', function () {
-        if (scAudio.el) {
-          var desired = v.currentTime + scAudio.offset;
-          if (desired > 0) {
-            seekScAudio(desired);
-            if (scAudio.el.paused) scAudio.el.play().catch(function () {});
-          }
+        if (scAudio.ctx && scAudio.ctx.state === 'suspended') scAudio.ctx.resume().catch(function () {});
+        if (scAudio.el && !scAudio.failed) {
+          alignExternalAudio(v, scAudio.el);
+        } else {
+          applyAudioRoute();
         }
       });
       v.addEventListener('pause', function () { if (scAudio.el) scAudio.el.pause(); });
       v.addEventListener('seeking', function () {
-        if (scAudio.el) { scAudio.seeking = false; scAudio.lastSeek = 0; var d = v.currentTime + scAudio.offset; if (d > 0) seekScAudio(d); }
+        if (scAudio.el) {
+          scAudio.seeking = false; scAudio.lastSeek = 0;
+          var d = v.currentTime + scAudio.offset;
+          if (d > 0.05) seekScAudio(d);
+        }
       });
       v.addEventListener('seeked', function () {
-        if (scAudio.el) { scAudio.seeking = false; scAudio.lastSeek = 0; var d = v.currentTime + scAudio.offset; if (d > 0) seekScAudio(d); }
+        if (scAudio.el) {
+          scAudio.seeking = false; scAudio.lastSeek = 0;
+          var d = v.currentTime + scAudio.offset;
+          if (d > 0.05) seekScAudio(d);
+        }
       });
       v.addEventListener('ratechange', function () { if (scAudio.el) scAudio.el.playbackRate = v.playbackRate; });
       v.addEventListener('ended', function () { if (scAudio.el) scAudio.el.pause(); });
@@ -230,35 +282,54 @@
 
   function setupWebAudio(v, a) {
     if (scAudio.ctx) return true;
+    var ctx = null, srcV = null, srcA = null;
     try {
       var AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return false;
-      var ctx = new AC();
-      scAudio.ctx = ctx;
-      var srcV = ctx.createMediaElementSource(v);
+      ctx = new AC();
+      // Create both media sources before connecting either one. If setup
+      // fails part-way, the catch path explicitly reconnects any source.
+      srcA = ctx.createMediaElementSource(a);
+      srcV = ctx.createMediaElementSource(v);
       var anV = ctx.createAnalyser();
       anV.fftSize = 1024;
       anV.smoothingTimeConstant = 0;
-      var gV = ctx.createGain();
-      gV.gain.value = 0;
-      srcV.connect(anV); anV.connect(gV); gV.connect(ctx.destination);
-      var srcA = ctx.createMediaElementSource(a);
       var anA = ctx.createAnalyser();
       anA.fftSize = 1024;
       anA.smoothingTimeConstant = 0;
+      var gV = ctx.createGain();
       var gA = ctx.createGain();
-      gA.gain.value = (nativeMuteWanted === true) ? 0 : 1;
+      var useSc = true;
+      gV.gain.value = 0;
+      gA.gain.value = (nativeMuteWanted !== true) ? 1 : 0;
+      srcV.connect(anV); anV.connect(gV); gV.connect(ctx.destination);
       srcA.connect(anA); anA.connect(gA); gA.connect(ctx.destination);
+      scAudio.ctx = ctx;
       scAudio.anV = anV; scAudio.anA = anA; scAudio.gV = gV; scAudio.gA = gA;
-      try { v.muted = false; v.volume = 1; } catch (e) {}
-      try { a.muted = false; } catch (e) {}
+      try { v.muted = false; v.volume = 1; } catch (e1) {}
+      try { a.muted = false; } catch (e2) {}
       if (ctx.state === 'suspended') ctx.resume().catch(function () {});
-      console.log('scv wa ready state=' + ctx.state);
+      console.log('scv wa ready state=' + ctx.state + ' offsetKnown=' + scAudio.offsetKnown);
       return true;
     } catch (e) {
+      // createMediaElementSource disconnects the element's default output.
+      // Reconnect any source that was already created so failure cannot make
+      // the video (or the fallback audio) permanently silent.
+      try { if (srcV && ctx) srcV.connect(ctx.destination); } catch (e3) {}
+      try { if (srcA && ctx) srcA.connect(ctx.destination); } catch (e4) {}
+      try { if (v) { v.muted = false; v.volume = 1; } } catch (e5) {}
+      try { if (a) a.muted = true; } catch (e6) {}
       console.log('scv wa setup failed ' + e);
       return false;
     }
+  }
+
+  function notifyActiveSyncOffset(key, value, source) {
+    try {
+      if (typeof AndroidJs !== 'undefined' && AndroidJs.setActiveSyncOffset) {
+        AndroidJs.setActiveSyncOffset(key, value, source || 'unknown');
+      }
+    } catch (e) {}
   }
 
   function loadSavedOffset() {
@@ -274,10 +345,17 @@
       var nRaw = (typeof AndroidJs !== 'undefined' && AndroidJs.getSyncOffset) ? AndroidJs.getSyncOffset(key) : '';
       if (nRaw !== null && nRaw !== '') {
         var nVal = parseFloat(nRaw);
-        if (isFinite(nVal) && Math.abs(nVal) <= 15 && Math.abs(nVal) > 0.001) {
+        if (isFinite(nVal) && Math.abs(nVal) <= 15) {
           scAudio.offset = nVal;
           scAudio.offsetKnown = true;
-          console.log('scv offset loaded native ' + nVal.toFixed(3));
+          var source = 'native_cache';
+          try {
+            if (typeof AndroidJs !== 'undefined' && AndroidJs.getSyncOffsetSource) {
+              source = AndroidJs.getSyncOffsetSource(key) || source;
+            }
+          } catch (e0) {}
+          notifyActiveSyncOffset(key, nVal, source);
+          console.log('scv offset loaded native ' + nVal.toFixed(3) + ' source=' + source);
           return true;
         }
       }
@@ -286,10 +364,11 @@
       var raw = window.localStorage.getItem(lk);
       if (raw !== null && raw !== '') {
         var val = parseFloat(raw);
-        if (isFinite(val) && Math.abs(val) <= 15 && Math.abs(val) > 0.001) {
+        if (isFinite(val) && Math.abs(val) <= 15) {
           scAudio.offset = val;
           scAudio.offsetKnown = true;
           try { if (typeof AndroidJs !== 'undefined' && AndroidJs.saveSyncOffset) AndroidJs.saveSyncOffset(key, val); } catch (e2) {}
+          notifyActiveSyncOffset(key, val, 'web_local_cache');
           console.log('scv offset loaded ' + val.toFixed(3));
           return true;
         }
@@ -311,16 +390,19 @@
   function captureFailed(msg) {
     console.log(msg);
     scAudio.cap = null;
-    if (!scAudio.offsetKnown && (scAudio.capTries || 0) < 4) {
+    applyAudioRoute();
+    if ((scAudio.capTries || 0) < 4) {
       setTimeout(function () {
         var v = scAudio.video || findJwVideo();
-        if (v && scAudio.el && !scAudio.offsetKnown) startCapture(v, scAudio.el);
+        if (v && scAudio.el) startCapture(v, scAudio.el);
       }, 4000);
     }
   }
 
   function startCapture(v, a) {
-    if (scAudio.cap || scAudio.offsetKnown) return;
+    // Always measure, even when a remote catalogue/device offset is available:
+    // the current stream may have changed and the player should verify it.
+    if (scAudio.cap) return;
     scAudio.capTries = (scAudio.capTries || 0) + 1;
     var BIN = 0.02, MAXB = 1000; // 20s (più affidabile sui film con intro lunga/silenziosa)
     var cap = {
@@ -391,7 +473,7 @@
       if (score > bestScore) { bestScore = score; bestLag = d; }
     }
     if (Math.abs(bestLag) >= maxLag - 1) { captureFailed('scv offset boundary'); return; }
-    if (bestScore < 0.5) {
+    if (bestScore < 0.55) {
       captureFailed('scv offset low score=' + bestScore.toFixed(3) + ' lag=' + (bestLag * BIN).toFixed(2));
       return;
     }
@@ -399,14 +481,14 @@
     scAudio.offset = off;
     scAudio.offsetKnown = true;
     if (scAudio.savedKey) { try { window.localStorage.setItem(scAudio.savedKey, String(off)); } catch (e) {} }
-    if (scAudio.rawKey) { try { if (typeof AndroidJs !== 'undefined' && AndroidJs.saveSyncOffset) AndroidJs.saveSyncOffset(scAudio.rawKey, off); } catch (e) {} }
+    if (scAudio.rawKey) {
+      try { if (typeof AndroidJs !== 'undefined' && AndroidJs.saveSyncOffset) AndroidJs.saveSyncOffset(scAudio.rawKey, off); } catch (e) {}
+      notifyActiveSyncOffset(scAudio.rawKey, off, 'calculated');
+    }
     scAudio.seeking = false;
     scAudio.lastSeek = 0;
     var v2 = scAudio.video || findJwVideo();
-    if (v2) {
-      var desired = v2.currentTime + off;
-      if (desired > 0.05) seekScAudio(desired);
-    }
+    if (v2 && scAudio.el) alignExternalAudio(v2, scAudio.el);
     console.log('scv offset found ' + off.toFixed(3) + ' score=' + bestScore.toFixed(3) + ' bins=' + nV);
   }
 
@@ -432,8 +514,25 @@
       document.body.appendChild(a);
       scAudio.el = a;
       a.addEventListener('seeking', function () { scAudio.seeking = true; });
-      a.addEventListener('seeked', function () { scAudio.seeking = false; });
-      var h = new Hls({ enableWorker: false });
+      a.addEventListener('seeked', function () {
+        scAudio.seeking = false;
+        if (a.readyState >= 2) {
+          var v = scAudio.video || findJwVideo();
+          if (v && Math.abs(a.currentTime - (v.currentTime + scAudio.offset)) <= 0.35) {
+            scAudio.audioStalled = false;
+            applyAudioRoute();
+          }
+        }
+      });
+      var h = new Hls({
+        enableWorker: false,
+        lowLatencyMode: false,
+        manifestLoadingMaxRetry: 5,
+        levelLoadingMaxRetry: 5,
+        fragLoadingMaxRetry: 8,
+        fragLoadingRetryDelay: 500,
+        fragLoadingMaxRetryTimeout: 12000
+      });
       scAudio.hls = h;
       function fallbackToVideoAudio(reason) {
         if (scAudio.failed) return;
@@ -451,6 +550,32 @@
           try { vf.muted = m; vf.volume = m ? 0 : 1; } catch (e) {}
         }
       }
+      a.addEventListener('waiting', function () {
+        scAudio.audioStalled = true;
+        applyAudioRoute(); // keep muxed video audio audible during a stall
+      });
+      a.addEventListener('stalled', function () {
+        scAudio.audioStalled = true;
+        applyAudioRoute();
+      });
+      function onAudioReady() {
+        if (scAudio.failed) return;
+        var v = scAudio.video || findJwVideo();
+        if (v) {
+          scAudio.seeking = false;
+          scAudio.lastSeek = 0;
+          alignExternalAudio(v, a);
+        } else {
+          scAudio.audioStalled = false;
+          applyAudioRoute();
+        }
+      }
+      a.addEventListener('canplay', onAudioReady);
+      a.addEventListener('playing', onAudioReady);
+      a.addEventListener('error', function () {
+        fallbackToVideoAudio('audio element error');
+      });
+
       h.on(Hls.Events.ERROR, function (ev, d) {
         if (!d || !d.fatal) return;
         console.log('scv audio error ' + d.type + ' ' + d.details);
@@ -477,12 +602,12 @@
         loadSavedOffset();
         scAudio.seeking = false;
         scAudio.lastSeek = 0;
-        var desired = v.currentTime + scAudio.offset;
-        if (desired > 0.1) seekScAudio(desired);
-        if (!v.paused && desired > 0) a.play().catch(function () {});
+        alignExternalAudio(v, a);
         console.log('scv audio ready v=' + v.currentTime.toFixed(2) + ' a=' + a.currentTime.toFixed(2) +
           ' off=' + scAudio.offset.toFixed(3) + ' known=' + scAudio.offsetKnown + ' wa=' + waOk);
-        if (!scAudio.offsetKnown) startCapture(v, a);
+        // The initial value (catalogue/local) is used immediately, while a
+        // fresh capture runs in parallel to verify/recalculate this title.
+        startCapture(v, a);
       }
       if (a.readyState >= 1) initialSync();
       else a.addEventListener('loadedmetadata', initialSync, { once: true });
@@ -492,22 +617,17 @@
         if (!v2 || !scAudio.el) return;
         if (scAudio.video !== v2) bindScVideo(v2);
         try {
-          // Wall-clock delta del tick (anti-desync sotto lag): quando il JS
-          // thread è occupato i tick si allungano — la lettura è "vecchia" e
-          // un hard seek a soglia fissa saltava a postazioni sbagliate
-          // (ricorrezioni a raffica). Soglia più alta quando il tick è
-          // ritardato; il nudge soft si allarga un filo.
-          var tickNow = (window.performance && performance.now) ? performance.now() : Date.now();
-          var tickDelta = tickNow - (scAudio.lastTickAt || tickNow);
-          scAudio.lastTickAt = tickNow;
-          var hardSeek = tickDelta > 400 ? 0.45 : 0.25;
-          if (!scAudio.ctx && v2.volume !== 0) v2.volume = 0;
           if (scAudio.ctx && scAudio.ctx.state !== 'running') scAudio.ctx.resume().catch(function () {});
           if (v2.paused || v2.ended) {
             if (!a.paused) a.pause();
             return;
           }
           var desired = v2.currentTime + scAudio.offset;
+          if (scAudio.audioStalled && a.readyState >= 2 && !scAudio.seeking &&
+              Math.abs(a.currentTime - desired) <= 0.35) {
+            scAudio.audioStalled = false;
+            applyAudioRoute();
+          }
           if (desired <= 0) {
             if (!a.paused) a.pause();
             try { if (a.currentTime > 0.05) a.currentTime = 0; } catch (e) {}
@@ -518,11 +638,13 @@
           var diff = a.currentTime - desired;
           var targetRate = baseRate;
           if (a.readyState >= 1 && !scAudio.seeking) {
-            if (Math.abs(diff) > hardSeek) {
+            if (Math.abs(diff) > 0.25) {
+              scAudio.audioStalled = true;
+              applyAudioRoute();
               seekScAudio(desired);
-            } else if (diff < -0.05) {
+            } else if (diff < -0.04) {
               targetRate = baseRate * 1.05;
-            } else if (diff > 0.05) {
+            } else if (diff > 0.04) {
               targetRate = baseRate * 0.95;
             }
           }

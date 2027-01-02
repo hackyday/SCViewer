@@ -36,6 +36,8 @@ data class DownloadEntry(
     val updatedAt: Long = 0L,
     /** Master HLS risolta (token ~60gg). Vuota finché non viene risolta. */
     val masterUrl: String = "",
+    /** Referer originario della watch/embed, necessario per playlist e segmenti protetti. */
+    val referer: String = "",
     /** Metadati per combinare video 1080p/4K Movy + audio ITA SC anche offline. */
     val tmdbId: Int = 0,
     val imdbId: String = "",

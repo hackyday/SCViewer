@@ -1,0 +1,2278 @@
+From 01b2518af790c6ec71f5f86d2e3b639a7368e75b Mon Sep 17 00:00:00 2001
+From: SCViewer Dev <dev@scviewer.local>
+Date: Fri, 1 Jan 2027 09:32:27 +0800
+Subject: [PATCH 1/8] build: mirror Maven Central (Google) anche in
+ pluginManagement
+
+repo.maven.apache.org e plugins.gradle.org applicano rate-limit (HTTP 429)
+agli IP dei datacenter: i POM transitori dei plugin (es. gson per
+foojay-resolver) fallivano la risoluzione. Il mirror Google di Central non
+ha rate-limit; il portal resta come fallback per i marker dei plugin.
+---
+ settings.gradle.kts | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/settings.gradle.kts b/settings.gradle.kts
+index d5fdf89..8f2df3f 100755
+--- a/settings.gradle.kts
++++ b/settings.gradle.kts
+@@ -7,6 +7,10 @@ pluginManagement {
+                 includeGroupByRegex("androidx.*")
+             }
+         }
++        // Mirror ufficiale Google di Maven Central — primo anche qui: i POM
++        // transitori dei plugin (es. gson per foojay-resolver) passano da
++        // Maven Central, che applica rate-limit agli IP dei datacenter (429).
++        maven("https://maven-central.storage-download.googleapis.com/maven2/")
+         mavenCentral()
+         gradlePluginPortal()
+     }
+-- 
+2.47.3
+
+From f022d405985d99650b4403fc03e905c0d11259cd Mon Sep 17 00:00:00 2001
+From: SCViewer Dev <dev@scviewer.local>
+Date: Fri, 1 Jan 2027 09:32:51 +0800
+Subject: [PATCH 2/8] build: firma release con keystore esplicito via
+ -PscKeystore
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+-PscKeystore=/percorso/debug.keystore firma la release con quel keystore
+(store/key password 'android', alias androiddebugkey): le release restano
+firmate con la STESSA chiave dell'utente — Android rifiuta l'update se la
+firma cambia. Il file della chiave non va MAI committato (repo pubblico),
+è già coperto da *.keystore in .gitignore. Senza la property: fallback al
+debug keystore di default, comportamento invariato.
+---
+ app/build.gradle.kts | 31 +++++++++++++++++++++++++++++--
+ 1 file changed, 29 insertions(+), 2 deletions(-)
+
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index b266d4c..17f7738 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -14,6 +14,15 @@ val posthogApiKey: String = localProps.getProperty("POSTHOG_API_KEY")
+     ?: System.getenv("POSTHOG_API_KEY")
+     ?: ""
+ 
++// Firma della release con UN keystore esplicito passato da riga di comando
++// (-PscKeystore=/percorso/debug.keystore, password android / alias
++// androiddebugkey). Il file NON va mai committato nel repo (pubblico):
++// la chiave resta fuori e le release restano firmate con LA STESSA chiave —
++// Android rifiuta l'update se la firma cambia. Senza la property si cade
++// sul debug keystore di default (~/.android/debug.keystore), come prima.
++val scKeystore: String? = (project.findProperty("scKeystore") as String?)
++    ?.takeIf { it.isNotBlank() }
++
+ android {
+     namespace = "com.scviewer.fire"
+     compileSdk = 34
+@@ -46,6 +55,17 @@ android {
+         vectorDrawables { useSupportLibrary = true }
+     }
+ 
++    signingConfigs {
++        if (scKeystore != null) {
++            create("sc") {
++                storeFile = rootProject.file(scKeystore)
++                storePassword = "android"
++                keyAlias = "androiddebugkey"
++                keyPassword = "android"
++            }
++        }
++    }
++
+     buildTypes {
+         release {
+             isMinifyEnabled = true
+@@ -55,8 +75,15 @@ android {
+                 "proguard-rules.pro"
+             )
+             // Self-signed debug-style build for easy sideload on Fire TV.
+-            // For real release signing, replace with a keystore config.
+-            signingConfig = signingConfigs.getByName("debug")
++            // Con -PscKeystore=<path> si usa quel keystore (stesso alias/
++            // password di un debug keystore standard): la firma resta
++            // stabile fra sandbox/PC e gli update sopra vecchie build
++            // continuano a essere accettati.
++            signingConfig = if (scKeystore != null) {
++                signingConfigs.getByName("sc")
++            } else {
++                signingConfigs.getByName("debug")
++            }
+         }
+         debug {
+             applicationIdSuffix = ".debug"
+-- 
+2.47.3
+
+From 89f510a1c001da5d6f53c09c5e01f2f952a1fc7a Mon Sep 17 00:00:00 2001
+From: SCViewer Dev <dev@scviewer.local>
+Date: Fri, 1 Jan 2027 09:36:28 +0800
+Subject: [PATCH 3/8] feat: popup whats-new al primo avvio di ogni nuova
+ versione
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+ChangelogManager: dopo un aggiornamento, il primo avvio mostra la
+DESCRIZIONE della release GitHub (/releases/latest — body = changelog)
+in un dialog scrollabile stile SCOverlay, TV D-pad safe.
+
+- gate prefs 'scviewer_updates'/changelog_shown_version == VERSION_NAME:
+  già visto → zero richieste di rete per tutta la vita della versione;
+- mostrato SOLO se la release latest coincide con la versione installata:
+  latest più nuova (utente non ha ancora aggiornato) o più vecchia (build
+  dev) → silenzio e nessuna marcatura, retry al prossimo avvio;
+- fetch fallito → silenzio, retry al prossimo avvio;
+- marcatura alla show (re-show dopo crash meglio di mai-show);
+- hook in SctvActivity.onCreate e MainActivity.onCreate, dopo i check
+  update; stesso file prefs di UpdateManager → nessun doppio popup.
+---
+ .../java/com/scviewer/fire/MainActivity.kt    |   4 +
+ .../java/com/scviewer/fire/SctvActivity.kt    |   5 +
+ .../scviewer/fire/work/ChangelogManager.kt    | 156 ++++++++++++++++++
+ app/src/main/res/values/strings.xml           |   5 +
+ 4 files changed, 170 insertions(+)
+ create mode 100644 app/src/main/java/com/scviewer/fire/work/ChangelogManager.kt
+
+diff --git a/app/src/main/java/com/scviewer/fire/MainActivity.kt b/app/src/main/java/com/scviewer/fire/MainActivity.kt
+index 5562d8c..7da6134 100644
+--- a/app/src/main/java/com/scviewer/fire/MainActivity.kt
++++ b/app/src/main/java/com/scviewer/fire/MainActivity.kt
+@@ -145,6 +145,10 @@ class MainActivity : AppCompatActivity(), SCWebViewClient.PageListener {
+             runCatching { AdBlocker.get(this@MainActivity).syncFromGitHub() }
+         }
+         checkForUpdates()
++        // Whats-new: al primo avvio di ogni nuova versione mostra la
++        // descrizione della release GitHub (gate su prefs "scviewer_updates",
++        // condiviso con SctvActivity → nessun doppio popup).
++        com.scviewer.fire.work.ChangelogManager.maybeShow(this)
+     }
+ 
+     // -- Updates --------------------------------------------------------------
+diff --git a/app/src/main/java/com/scviewer/fire/SctvActivity.kt b/app/src/main/java/com/scviewer/fire/SctvActivity.kt
+index 607b75e..7c895c7 100644
+--- a/app/src/main/java/com/scviewer/fire/SctvActivity.kt
++++ b/app/src/main/java/com/scviewer/fire/SctvActivity.kt
+@@ -196,6 +196,11 @@ class SctvActivity : AppCompatActivity() {
+         // aggiornamento già trovato torna a ogni avvio, anche dopo un Cancel
+         // nell'installer di sistema. Download/installer via UpdateManager.
+         checkUpdates()
++        // Whats-new: al primo avvio di ogni nuova versione mostra la
++        // descrizione della release GitHub (gate su prefs, zero rete se
++        // già visto). Stesso file prefs di UpdateManager → nessun doppio
++        // popup passando fra le due interfacce.
++        com.scviewer.fire.work.ChangelogManager.maybeShow(this)
+     }
+ 
+     /** Check aggiornamento (proposta persistita + gate 12h interno solo per
+diff --git a/app/src/main/java/com/scviewer/fire/work/ChangelogManager.kt b/app/src/main/java/com/scviewer/fire/work/ChangelogManager.kt
+new file mode 100644
+index 0000000..696ec08
+--- /dev/null
++++ b/app/src/main/java/com/scviewer/fire/work/ChangelogManager.kt
+@@ -0,0 +1,156 @@
++package com.scviewer.fire.work
++
++import android.app.Activity
++import android.app.AlertDialog
++import android.graphics.Typeface
++import android.os.Handler
++import android.os.Looper
++import android.text.method.ScrollingMovementMethod
++import android.util.TypedValue
++import android.widget.ScrollView
++import android.widget.TextView
++import com.scviewer.fire.BuildConfig
++import com.scviewer.fire.R
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.launch
++
++/**
++ * Popup "Cosa c'è di nuovo" (whats-new) alla PRIMA apertura di ogni nuova
++ * versione: dopo un aggiornamento, il primo avvio mostra la DESCRIZIONE
++ * della release GitHub (il body è il changelog).
++ *
++ * Come funziona:
++ *  - gate su prefs "scviewer_updates" / chiave "changelog_shown_version":
++ *    se coincide con BuildConfig.VERSION_NAME il popup è già stato visto —
++ *    uscita immediata, ZERO richieste di rete per tutta la vita di questa
++ *    versione (il check qui sotto parte solo al primo avvio dopo l'update);
++ *  - GET /releases/latest (stesso client/DoH di UpdateManager): la release
++ *    latest DEVE coincidere con la versione INSTALLATA — se latest è più
++ *    nuova l'utente deve ancora aggiornare (mostrare il changelog della
++ *    versione futura sarebbe un spoiler), se è più vecchia è una build
++ *    di sviluppo: in entrambi i casi silenzio e nessuna marcatura, così
++ *    il popup riparte quando la versione installata torna ad essere l'ultima;
++ *  - fetch riuscito e versione coincidente → dialog (stile SCOverlay come
++ *    i dialog lingua, focus D-pad safe) e marcatura IMMEDIATA alla show
++ *    (re-show in un ipotetico crash prima del dismiss è meglio di mai-show);
++ *    fetch fallito → silenzio e retry al prossimo avvio (nessuna marcatura).
++ *
++ * Chiamato da SctvActivity (interfaccia TV) e MainActivity (modalità sito)
++ * a onCreate, DOPO checkForUpdates: il gate evita doppi popup se il processo
++ * passa da un'interfaccia all'altra nella stessa sessione.
++ */
++object ChangelogManager {
++
++    private data class LatestRelease(val tag: String, val name: String?, val body: String?)
++
++    /** Stesso file di UpdateManager: una sola area di stato per le release. */
++    private const val PREFS = "scviewer_updates"
++    private const val KEY_SHOWN = "changelog_shown_version"
++
++    /** Scope proprio: la fetch sopravvive alla distruzione dell'activity. */
++    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++    private val uiHandler = Handler(Looper.getMainLooper())
++
++    /** Da chiamare a onCreate/onStart di ciascuna interfaccia (TV + sito). */
++    fun maybeShow(activity: Activity) {
++        val prefs = activity.getSharedPreferences(PREFS, Activity.MODE_PRIVATE)
++        if (prefs.getString(KEY_SHOWN, null) == BuildConfig.VERSION_NAME) return
++        ioScope.launch {
++            val rel = fetchLatest() ?: return@launch
++            // Il popup describe SOLO la versione appena installata: latest
++            // deve coincidere con l'installata (vedi doc classe).
++            if (numsOf(rel.tag) != numsOf("v" + BuildConfig.VERSION_NAME)) return@launch
++            uiHandler.post {
++                if (activity.isFinishing || activity.isDestroyed) return@post
++                show(activity, rel)
++                prefs.edit()
++                    .putString(KEY_SHOWN, BuildConfig.VERSION_NAME)
++                    .apply()
++            }
++        }
++    }
++
++    /** GET /releases/latest → tag_name + name + body (null se la fetch
++     *  fallisce; silent, come UpdateManager). */
++    private fun fetchLatest(): LatestRelease? {
++        return runCatching {
++            val client = okhttp3.OkHttpClient.Builder()
++                .dns(com.scviewer.fire.network.LocalDohProxy.dns)
++                .callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build()
++            client.newCall(
++                okhttp3.Request.Builder()
++                    .url("https://api.github.com/repos/hackyday/SCViewer/releases/latest")
++                    .header("Accept", "application/vnd.github+json")
++                    .build()
++            ).execute().use { resp ->
++                if (!resp.isSuccessful) return@use null
++                val body = resp.body?.string() ?: return@use null
++                val json = org.json.JSONObject(body)
++                val tag = json.optString("tag_name").ifBlank { null } ?: return@use null
++                LatestRelease(
++                    tag = tag,
++                    name = json.optString("name").ifBlank { null },
++                    body = json.optString("body").ifBlank { null }
++                )
++            }
++        }.getOrNull()
++    }
++
++    /** Dialog "Cosa c'è di nuovo": titolo = release (o versione), testo =
++     *  body della release ripulito dal markdown, scrollabile, un solo OK. */
++    private fun show(activity: Activity, rel: LatestRelease) {
++        val density = activity.resources.displayMetrics.density
++        val title = if (rel.name.isNullOrBlank()) {
++            activity.getString(R.string.changelog_title, BuildConfig.VERSION_NAME)
++        } else rel.name
++
++        val text = TextView(activity).apply {
++            text = stripMarkdown(rel.body ?: "")
++            textSize = 15f
++            setTextColor(0xFFF5F7FA.toInt())
++            setLineSpacing(3f * density, 1f)
++            movementMethod = ScrollingMovementMethod()
++            val pad = (20 * density).toInt()
++            setPadding(pad, (8 * density).toInt(), pad, (4 * density).toInt())
++        }
++        val scroll = ScrollView(activity).apply { addView(text) }
++
++        AlertDialog.Builder(activity, R.style.SCOverlay)
++            .setTitle(title)
++            .setView(scroll)
++            .setPositiveButton(R.string.changelog_ok, null)
++            .show()
++    }
++
++    /** Markdown leggero → testo leggibile in TextView: heading # → maiuscolo,
++     *  bold/italic/code inline → testo nudo, link [t](u) → t, bullet → •. */
++    private fun stripMarkdown(md: String): String {
++        val out = StringBuilder()
++        md.lineSequence().forEach { raw ->
++            var line = raw
++                .replace(Regex("^\\s*#{1,6}\\s*"), "")
++                .replace(Regex("\\[([^\\]]+)]\\(([^)]+)\\)"), "$1")
++                .replace("**", "")
++                .replace("__", "")
++                .replace(Regex("`([^`]*)`"), "$1")
++            if (line.trimStart().startsWith("- ")) {
++                line = line.replaceFirst("- ", "• ")
++            } else if (line.trimStart().startsWith("* ")) {
++                line = line.replaceFirst("* ", "• ")
++            }
++            out.appendLine(line)
++        }
++        return out.toString().trim()
++    }
++
++    /** Peso numerico "vX.Y.Z" (estratto dopo l'ultimo "v", tollerante ai
++     *  prefissi di canale): stessa semantica di UpdateManager.numsOf. */
++    private fun numsOf(v: String): Long =
++        v.substringAfterLast("v").split('.').let {
++            (it.getOrNull(0)?.filter { c -> c.isDigit() }?.toLongOrNull() ?: 0L) * 1_000_000L +
++                (it.getOrNull(1)?.filter { c -> c.isDigit() }?.toLongOrNull() ?: 0L) * 1_000L +
++                (it.getOrNull(2)?.filter { c -> c.isDigit() }?.toLongOrNull() ?: 0L)
++        }
++}
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 9d0c73b..35d080b 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -154,5 +154,10 @@
+     <string name="download_failed">Download non riuscito: %s</string>
+     <string name="download_offline_missing">File offline non disponibile: riscarica il titolo</string>
+     <string name="download_offline_error">Riproduzione offline non riuscita (%s)</string>
++
++    <!-- Popup "Cosa c\'è di nuovo" (ChangelogManager): body della release
++         GitHub mostrato al primo avvio di ogni nuova versione -->
++    <string name="changelog_title">SC Viewer %s — cosa c\'è di nuovo</string>
++    <string name="changelog_ok">OK</string>
+ </resources>
+ 
+-- 
+2.47.3
+
+From c48aa1d8ae1816afc79ee5b992439dde011c6645 Mon Sep 17 00:00:00 2001
+From: SCViewer Dev <dev@scviewer.local>
+Date: Fri, 1 Jan 2027 09:46:01 +0800
+Subject: [PATCH 4/8] fix desync: resume-seek che riportava indietro, comandi
+ doppi/persi, report stale
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Il player live (JW vixcloud in WebView) divergeva dal telecomando sotto
+lag del dispositivo:
+
+- PlayerActivity: cancelPendingResumeSeek() su OGNI seek manuale
+  (seekBy, commitScrub) e su navigazione nuovo episodio (legacy):
+  i retry 3.5s/8s e il ripush di onProgress/onDirectTime riportavano
+  il video INDIETRO al punto salvato mentre l'utente lo spostava, e
+  il nuovo episodio ereditava la posizione del precedente.
+  Desistenza resume-seek diventa runnable nominato (rimovibile al
+  reload lingua, prima anonimo e sopravvissuto al reload).
+- Report posizione con wall-clock (video_agent onProgress + player_bridge
+  evento 'time' con ts): il nativo scarta i report generati PRIMA
+  dell'ultimo seek (lastSeekWallAt) — sotto lag arrivavano dopo il seek
+  con la posizione vecchia e salvavano 'torna indietro' nel ProgressStore.
+- JsInterface: coalescing comandi (toggle/play/pause stessa famiglia,
+  seek-to e skip-intro sostituiscono l'equivalente pendente — l'intenzione
+  più recente vince; due toggle in fila si annullavano a vicenda) e TTL
+  toggle 1500→3000ms (sotto GC la pressione scadeva prima del consumo).
+- Toggle play/pausa: niente più flip ottimistico in legacy (l'icona
+  divergeva dal video per secondi; la verità resta in onVideoState);
+  PLAY/PAUSE espliciti dei tasti media passano SEMPRE (il filtro su
+  stato stale perdeva la pressione); 'play' lato JS sempre eseguito.
+- video_agent: il top frame CON iframe non consuma più i comandi
+  (rubava comandi destinati al player nell'iframe); skip-intro solo se
+  va davvero AVANTI (consumato in ritardo era un rewind).
+- CursorController: anti-doppio-click two-phase — counter sentry
+  rileto dopo 150ms prima del fallback DOM (sotto lag il touch era
+  ancora in coda nel renderer e il click veniva sparato DUE volte).
+- player_bridge (audio Movy): soglia hard-seek adattiva al wall-clock
+  delta del tick (sotto lag le ricorrezioni a raffica saltavano male).
+---
+ app/src/main/assets/player_bridge.js          |  19 +++-
+ app/src/main/assets/video_agent.js            |  28 +++--
+ .../java/com/scviewer/fire/MainActivity.kt    |   2 +-
+ .../java/com/scviewer/fire/PlayerActivity.kt  | 102 +++++++++++++++---
+ .../com/scviewer/fire/ui/CursorController.kt  |  46 +++++++-
+ .../java/com/scviewer/fire/web/JsInterface.kt |  35 +++++-
+ 6 files changed, 194 insertions(+), 38 deletions(-)
+
+diff --git a/app/src/main/assets/player_bridge.js b/app/src/main/assets/player_bridge.js
+index 5002cfe..fbaf8ad 100644
+--- a/app/src/main/assets/player_bridge.js
++++ b/app/src/main/assets/player_bridge.js
+@@ -68,7 +68,9 @@
+     try { p.setMute(false); } catch (e) {}            // nogui parte muted
+     try {
+       p.on('time', function (e) {
+-        send({ t: 'time', pos: e.position, dur: p.getDuration() });
++        // ts = wall-clock dell'emissione: il nativo scarta gli eventi generati
++        // prima di un seek (arrivano dopo per lag con la posizione vecchia).
++        send({ t: 'time', pos: e.position, dur: p.getDuration(), ts: Date.now() });
+       });
+     } catch (e2) {}
+     try {
+@@ -490,6 +492,15 @@
+         if (!v2 || !scAudio.el) return;
+         if (scAudio.video !== v2) bindScVideo(v2);
+         try {
++          // Wall-clock delta del tick (anti-desync sotto lag): quando il JS
++          // thread è occupato i tick si allungano — la lettura è "vecchia" e
++          // un hard seek a soglia fissa saltava a postazioni sbagliate
++          // (ricorrezioni a raffica). Soglia più alta quando il tick è
++          // ritardato; il nudge soft si allarga un filo.
++          var tickNow = (window.performance && performance.now) ? performance.now() : Date.now();
++          var tickDelta = tickNow - (scAudio.lastTickAt || tickNow);
++          scAudio.lastTickAt = tickNow;
++          var hardSeek = tickDelta > 400 ? 0.45 : 0.25;
+           if (!scAudio.ctx && v2.volume !== 0) v2.volume = 0;
+           if (scAudio.ctx && scAudio.ctx.state !== 'running') scAudio.ctx.resume().catch(function () {});
+           if (v2.paused || v2.ended) {
+@@ -507,11 +518,11 @@
+           var diff = a.currentTime - desired;
+           var targetRate = baseRate;
+           if (a.readyState >= 1 && !scAudio.seeking) {
+-            if (Math.abs(diff) > 0.25) {
++            if (Math.abs(diff) > hardSeek) {
+               seekScAudio(desired);
+-            } else if (diff < -0.04) {
++            } else if (diff < -0.05) {
+               targetRate = baseRate * 1.05;
+-            } else if (diff > 0.04) {
++            } else if (diff > 0.05) {
+               targetRate = baseRate * 0.95;
+             }
+           }
+diff --git a/app/src/main/assets/video_agent.js b/app/src/main/assets/video_agent.js
+index 6af7797..38cc86f 100644
+--- a/app/src/main/assets/video_agent.js
++++ b/app/src/main/assets/video_agent.js
+@@ -86,7 +86,11 @@
+       var now = Date.now();
+       if (!force && now - lastProgressAt < 10000) return;
+       lastProgressAt = now;
+-      AndroidJs.onProgress(Math.round(v.currentTime), Math.round(v.duration));
++      // Terzo argomento = wall-clock della GENERAZIONE del report: il nativo
++      // lo usa per scartare i report STALE generati PRIMA di un seek
++      // (arrivano dopo il seek per lag e riportavano la posizione vecchia —
++      // "torna indietro" nel salvataggio progresso).
++      AndroidJs.onProgress(Math.round(v.currentTime), Math.round(v.duration), now);
+     } catch (e) { /* no-op */ }
+   }
+   setInterval(function () { maybeReportProgress(false); }, 2000);
+@@ -97,6 +101,13 @@
+   // player iframe never fight over one request.
+   setInterval(function () {
+     try {
++      // Possesso comandi (anti-desync): se QUESTO frame è il top E contiene
++      // un iframe, NON consumare — il comando non è stato preso (takeCommand
++      // consuma!) e tocca all'iframe (il player legacy vive lì). Un video
++      // lungo/ampio nel main frame (preview/trailer) ruberebbe i comandi
++      // pensati per il player nell'iframe. Il top senza iframe (direct mode:
++      // embed vixcloud COME main frame) continua a consumare come prima.
++      if (window === window.top && document.querySelector('iframe')) return;
+       var v = activeVideo();
+       if (!v) return;
+       var cmd = AndroidJs.takeCommand();
+@@ -110,13 +121,16 @@
+       } else if (cmd === 'pause') {
+         if (!v.paused) v.pause();
+       } else if (cmd === 'play') {
+-        if (v.paused) {
+-          var pp = v.play();
+-          if (pp && pp.catch) pp.catch(function () { /* autoplay refusal */ });
+-        }
++        // Sempre: sotto lag lo stato `paused` lato JS può essere stale —
++        // un play() ridondante su video già in play è innocuo, filtrare
++        // su stato stale PERDEVa la pressione.
++        var pp = v.play();
++        if (pp && pp.catch) pp.catch(function () { /* autoplay refusal */ });
+       } else if (cmd === 'skip-intro') {
+-        // Solo se siamo nei primi 60 s: evita rewind da posizione avanzata.
+-        if (v.currentTime < 60) {
++        // Solo nei primi 60s E solo se serve VERAMENTE andare avanti:
++        // consumato in ritardo (lag), un seek a 30s da 45s sarebbe un
++        // REWIND percepito come desync — in quel caso il comando si scarta.
++        if (v.currentTime < 60 && 30 > v.currentTime) {
+           try { v.currentTime = Math.min(v.duration || 1e9, 30); } catch (e) { /* no-op */ }
+         }
+       } else if (cmd.indexOf('seek-to:') === 0) {
+diff --git a/app/src/main/java/com/scviewer/fire/MainActivity.kt b/app/src/main/java/com/scviewer/fire/MainActivity.kt
+index 7da6134..a8c4ebc 100644
+--- a/app/src/main/java/com/scviewer/fire/MainActivity.kt
++++ b/app/src/main/java/com/scviewer/fire/MainActivity.kt
+@@ -492,7 +492,7 @@ class MainActivity : AppCompatActivity(), SCWebViewClient.PageListener {
+                 onAdBlockHit = { host -> adBlocker.addRuntime(host) },
+                 onVideoState = { active -> runOnUiThread { onVideoStateChanged(active) } },
+                 onPageInfo = { json -> runOnUiThread { onPageInfoChanged(json) } },
+-                onProgress = { pos, dur -> runOnUiThread { onVideoProgress(pos, dur) } },
++                onProgress = { pos, dur, _ -> runOnUiThread { onVideoProgress(pos, dur) } },
+                 onPosterFound = { tid, url -> runOnUiThread { PosterCache.put(this@MainActivity, tid, url) } },
+                 onCloudflareBlock = { runOnUiThread { recoverFromBlock("JS block page") } },
+                 onPlayClicked = { tid ->
+diff --git a/app/src/main/java/com/scviewer/fire/PlayerActivity.kt b/app/src/main/java/com/scviewer/fire/PlayerActivity.kt
+index 66813ad..3cb4c88 100644
+--- a/app/src/main/java/com/scviewer/fire/PlayerActivity.kt
++++ b/app/src/main/java/com/scviewer/fire/PlayerActivity.kt
+@@ -267,6 +267,13 @@ class PlayerActivity : Activity() {
+     private var pendingSeek = 0
+     private var resumeSeekArmed = false
+ 
++    /** Wall-clock dell'ultimo seek emesso verso il player (resume o manuale).
++     *  I report di posizione generati PRIMA di questo istante (e arrivati
++     *  DOPO, per lag) sono STALE — la posizione che portano è vecchia: si
++     *  scartano, altrimenti salvano "torna indietro" nel ProgressStore e
++     *  disturbano la convergenza del resume seek. */
++    private var lastSeekWallAt = 0L
++
+     /** Info Inertia dell'ultima navigazione: serve ai salvataggi in onProgress. */
+     private var pageInfo: PageInfo? = null
+ 
+@@ -276,6 +283,32 @@ class PlayerActivity : Activity() {
+         if (pendingSeek > 0 && resumeSeekArmed && !scrubActive) playerSeekTo(pendingSeek)
+     }
+ 
++    /** Desistenza resume seek (15s senza confluenza): runnable NOMINATO così
++     *  può essere rimosso — prima era anonimo e sopravviveva al reload
++     *  (cambio lingua), azzerando pendingSeek GIÀ RI-impostato dal reload. */
++    private val resumeSeekDesist = Runnable {
++        if (pendingSeek > 0) {
++            Log.w("Player", "resume seek non confluito a $pendingSeek — desisto")
++            pendingSeek = 0
++        }
++    }
++
++    /** Annulla il resume seek pendente: SEEK MANUALE (±10, scrub OK) o
++     *  navigazione a un nuovo episodio. Senza questo i retry a 3.5s/8s e il
++     *  ripush di onProgress/onDirectTime (pos < target-20) riportavano il
++     *  video INDIETRO al punto salvato MENTRE l'utente lo sta spostando
++     *  (desync percepito: "si torna indietro da solo"), e il prossimo
++     *  episodio (legacy, loadUrl) ereditava la posizione del precedente.
++     *  resumeSeekArmed va a false: l'arming avviene su evento video attivo;
++     *  per il resume di un reload (cambio lingua) pendingSeek viene
++     *  RI-impostato esplicitamente da reloadWithLang. */
++    private fun cancelPendingResumeSeek() {
++        handler.removeCallbacks(resumeSeekRetry)
++        handler.removeCallbacks(resumeSeekDesist)
++        pendingSeek = 0
++        resumeSeekArmed = false
++    }
++
+     private val adBlocker by lazy { AdBlocker.get(this) }
+ 
+     /** Rilevatore gesti touch (SOLO telefono): singolo tap confermato =
+@@ -402,11 +435,15 @@ class PlayerActivity : Activity() {
+                 // Toggle via ultimo stato noto (gli eventi 'state' correggono
+                 // eventuali difformità).
+                 directCall(if (playing) "pause()" else "play()")
++                playing = !playing
++                updatePlayIcon()
+             } else {
++                // Legacy: NESSUN flip ottimistico — sotto lag il comando può
++                // scadere (TTL) o arrivare doppio: l'icona divergerebbe dal
++                // video per secondi (desync percepito). La verità arriva da
++                // onVideoState (poll dell'agent dentro l'iframe).
+                 jsBridge.requestPauseToggle()
+             }
+-            playing = !playing
+-            updatePlayIcon()
+             scheduleHide()
+         }
+         rewBtn.setOnClickListener { seekBy(-10) }
+@@ -427,6 +464,7 @@ class PlayerActivity : Activity() {
+         skipBtn.setOnClickListener {
+             skipAvailable = false
+             skipBtn.visibility = View.GONE
++            lastSeekWallAt = System.currentTimeMillis()
+             if (directEmbed) directCall("seek(30)") else jsBridge.requestSkipIntro()
+         }
+         nextPlay.setOnClickListener {
+@@ -445,6 +483,11 @@ class PlayerActivity : Activity() {
+                     finish()
+                 } else {
+                     val domain = com.scviewer.fire.data.DomainRepository.get(this).currentDomain()
++                    // NUOVO EPISODIO: il resume seek dell'episodio PRECEDENTE
++                    // non deve attraversare il loadUrl — pendingSeek vivo avrebbe
++                    // riportato il nuovo episodio alla posizione del vecchio
++                    // (retry/ripush su onProgress). Rispetto pulito.
++                    cancelPendingResumeSeek()
+                     web.loadUrl(domain.trimEnd('/') + "/it/watch/" +
+                         (watchUrl.substringAfterLast("/watch/").substringBefore("?")) +
+                         "?e=" + nextEpisodeId)
+@@ -498,7 +541,7 @@ class PlayerActivity : Activity() {
+                     }
+                 } },
+                 onPageInfo = { json -> runOnUiThread { onPageInfo(json) } },
+-                onProgress = { pos, dur -> runOnUiThread { onProgress(pos, dur) } },
++                onProgress = { pos, dur, ts -> runOnUiThread { onProgress(pos, dur, ts) } },
+                 onPlayClicked = { "none" },
+                 onPosterFound = { _, _ -> },
+                 onCloudflareBlock = { },
+@@ -981,8 +1024,15 @@ class PlayerActivity : Activity() {
+             Log.i("Player", "cambio lingua lang=$lang pos=$resumePos → $target")
+             withContext(Dispatchers.Main) {
+                 if (resumePos > 0) {
++                    // Retry/desist del resume VECCHIO non devono sparare sulla
++                    // pagina nuova: si ripuliscono PRIMA di reimpostare il
++                    // pendingSeek per il reload (l'arming riparte su video attivo).
++                    handler.removeCallbacks(resumeSeekRetry)
++                    handler.removeCallbacks(resumeSeekDesist)
+                     pendingSeek = resumePos
+                     resumeSeekArmed = false
++                } else {
++                    cancelPendingResumeSeek()
+                 }
+                 web.loadUrl(target, mapOf("Referer" to DomainHome().trimEnd('/') + "/"))
+             }
+@@ -1079,20 +1129,20 @@ class PlayerActivity : Activity() {
+         if (target <= 0 || !resumeSeekArmed) return
+         playerSeekTo(target)
+         handler.removeCallbacks(resumeSeekRetry)
++        handler.removeCallbacks(resumeSeekDesist)
+         handler.postDelayed(resumeSeekRetry, 3500)
+         handler.postDelayed(resumeSeekRetry, 8000)
+         // Desistenza: se a 15s il seek non è MAI confluito (sito che ignora il
+         // comando), si desiste e si torna a salvare la posizione reale del
+         // video invece di restare appesi sul target irraggiungibile.
+-        handler.postDelayed({
+-            if (pendingSeek > 0) {
+-                Log.w("Player", "resume seek non confluito a $target — desisto")
+-                pendingSeek = 0
+-            }
+-        }, RESUME_SEEK_DESIST_MS)
++        handler.postDelayed(resumeSeekDesist, RESUME_SEEK_DESIST_MS)
+     }
+ 
+-    private fun onProgress(pos: Int, dur: Int) {
++    private fun onProgress(pos: Int, dur: Int, reportAtMs: Long) {
++        // Report STALE (anti-desync): generato PRIMA dell'ultimo seek emesso
++        // e arrivato DOPO per lag del dispositivo — la posizione che porta è
++        // vecchia: scartarlo del tutto (UI, resume seek e salvataggio).
++        if (reportAtMs > 0 && reportAtMs < lastSeekWallAt) return
+         posSec = pos; durSec = dur
+         scrubber.max = dur.coerceAtLeast(1)
+         scrubber.progress = pos
+@@ -1169,6 +1219,10 @@ class PlayerActivity : Activity() {
+         // doppio tap veloce somma (finding 5).
+         if (durSec <= 0) return
+         posSec = (posSec + delta).coerceIn(0, (durSec - 1).coerceAtLeast(0))
++        // SEEK MANUALE dell'utente: la sua posizione vince — il resume seek
++        // pendente NON deve più ripushare il punto salvato (retry 3.5s/8s e
++        // ripush onProgress riportavano indietro il video).
++        cancelPendingResumeSeek()
+         playerSeekTo(posSec)
+     }
+ 
+@@ -1177,6 +1231,7 @@ class PlayerActivity : Activity() {
+     /** Seek assoluto: direct → API __sctvPlayer sul frame vixcloud; legacy →
+      *  coda comandi di JsInterface (video_agent). */
+     private fun playerSeekTo(sec: Int) {
++        lastSeekWallAt = System.currentTimeMillis()
+         if (directEmbed) directCall("seek($sec)") else jsBridge.requestSeekTo(sec)
+     }
+ 
+@@ -1234,7 +1289,7 @@ class PlayerActivity : Activity() {
+                     if (pendingSeek > 0) pushPendingResumeSeek()
+                 }
+             }
+-            "time" -> onDirectTime(ev.optInt("pos"), ev.optInt("dur"))
++            "time" -> onDirectTime(ev.optInt("pos"), ev.optInt("dur"), ev.optLong("ts"))
+             "state" -> {
+                 playing = ev.optString("state") == "playing"
+                 // FIX audio: gli eventi 'state' portano il mute corrente —
+@@ -1296,7 +1351,10 @@ class PlayerActivity : Activity() {
+      *  Throttle: JW emette 'time' più volte al secondo — UI a ≥1s (legacy
+      *  riceve report ogni ~2s), salvataggi a ≥10s (stesso throttle di
+      *  video_agent). */
+-    private fun onDirectTime(pos: Int, dur: Int) {
++    private fun onDirectTime(pos: Int, dur: Int, eventAtMs: Long) {
++        // Evento STALE (anti-desync): emesso dal bridge PRIMA dell'ultimo
++        // seek e processato DOPO per lag — posizione vecchia, si scarta.
++        if (eventAtMs > 0 && eventAtMs < lastSeekWallAt) return
+         posSec = pos; durSec = dur
+         // SCRUB MODE: la barra e i tempi mostrano il TARGET della preview —
+         // gli eventi 'time' residui (il video è in pausa) non devono
+@@ -1386,10 +1444,13 @@ class PlayerActivity : Activity() {
+             }
+         } else {
+             when (code) {
+-                KeyEvent.KEYCODE_MEDIA_PLAY ->
+-                    if (!playing) { directCall("play()"); playing = true }
+-                KeyEvent.KEYCODE_MEDIA_PAUSE ->
+-                    if (playing) { directCall("pause()"); playing = false }
++                // PLAY/PAUSE espliciti: SEMPRE passano — sotto lag `playing`
++                // può essere stale (il video è fermo ma l'evento 'state' non è
++                // ancora arrivato): filtrare su stato stale PERDEVA la
++                // pressione e il telecomando sembrava morto. Comandi
++                // ridondanti sono innocui.
++                KeyEvent.KEYCODE_MEDIA_PLAY -> { directCall("play()"); playing = true }
++                KeyEvent.KEYCODE_MEDIA_PAUSE -> { directCall("pause()"); playing = false }
+                 else -> {
+                     directCall(if (playing) "pause()" else "play()")
+                     playing = !playing
+@@ -1520,6 +1581,10 @@ class PlayerActivity : Activity() {
+         val target = scrubTargetSec
+         exitScrub()
+         posSec = target
++        // SEEK MANUALE (scrub): il target scelto dall'utente vince — annulla
++        // il resume seek pendente prima che i retry lo riportino indietro.
++        cancelPendingResumeSeek()
++        lastSeekWallAt = System.currentTimeMillis()
+         directCall("seek($target)")
+         directCall("play()")
+         playing = true
+@@ -1537,7 +1602,10 @@ class PlayerActivity : Activity() {
+         val base = scrubBaseSec
+         exitScrub()
+         // Net-zero: BACK ripristina la posizione PRE-gesto (review finding 3).
+-        if (base >= 0) directCall("seek(${base.coerceIn(0, (durSec - 1).coerceAtLeast(0))})")
++        if (base >= 0) {
++            lastSeekWallAt = System.currentTimeMillis()
++            directCall("seek(${base.coerceIn(0, (durSec - 1).coerceAtLeast(0))})")
++        }
+         if (wasPlaying) {
+             directCall("play()")
+             playing = true
+diff --git a/app/src/main/java/com/scviewer/fire/ui/CursorController.kt b/app/src/main/java/com/scviewer/fire/ui/CursorController.kt
+index f51cb95..b9b9fde 100644
+--- a/app/src/main/java/com/scviewer/fire/ui/CursorController.kt
++++ b/app/src/main/java/com/scviewer/fire/ui/CursorController.kt
+@@ -251,11 +251,44 @@ class CursorController(
+                 r.startsWith(SENTRY_VALUE_PREFIX) -> {
+                     val seen = r.removePrefix(SENTRY_VALUE_PREFIX).toLongOrNull() ?: -1L
+                     if (seen >= 0) {
+-                        if (seen <= lastTouchSeen || touchDropped) {
+-                            Log.i(TAG, "tap did not reach the page -> DOM fallback")
+-                            webView.evaluateJavascript(tapScript(lx, ly), null)
++                        when {
++                            seen > lastTouchSeen -> lastTouchSeen = seen
++                            touchDropped -> {
++                                // Il touch stream non è stato consumato dalla
++                                // view: nessuna chance che arrivi — fallback
++                                // immediato (comportamento originale).
++                                Log.i(TAG, "touch stream dropped -> DOM fallback")
++                                webView.evaluateJavascript(tapScript(lx, ly), null)
++                                lastTouchSeen = seen
++                            }
++                            else -> {
++                                // ANTI-DOPPIO CLICK (lag dispositivo): counter
++                                // non avanzato MA il touch è stato consumato
++                                // dalla view — sotto lag può essere ancora in
++                                // coda nel renderer. Due fasi: si rilegge dopo
++                                // FALLBACK_RECHECK_MS e si scatena il fallback
++                                // SOLO se il counter è fermo. Il vecchio
++                                // fallback immediato sparava il click DUE volte
++                                // (uno dal touch arrivato in ritardo, uno dal
++                                // DOM) → doppia navigazione / doppio click su
++                                // "Guarda".
++                                handler.postDelayed({
++                                    webView.evaluateJavascript(SENTRY_SCRIPT) { res2 ->
++                                        val seen2 = res2?.trim('"', ' ')
++                                            ?.removePrefix(SENTRY_VALUE_PREFIX)
++                                            ?.toLongOrNull() ?: -1L
++                                        if (seen2 in 0..seen) {
++                                            Log.i(TAG, "tap confirmed lost after re-read -> DOM fallback")
++                                            webView.evaluateJavascript(tapScript(lx, ly), null)
++                                            lastTouchSeen = seen
++                                        } else if (seen2 > seen) {
++                                            Log.i(TAG, "tap arrived late -> fallback skipped")
++                                            lastTouchSeen = seen2
++                                        }
++                                    }
++                                }, FALLBACK_RECHECK_MS)
++                            }
+                         }
+-                        lastTouchSeen = seen
+                     }
+                 }
+                 else -> Log.i(TAG, "sentry unreadable -> skipping fallback")
+@@ -427,6 +460,11 @@ class CursorController(
+         private const val TAP_MS = 80L
+         /** Delay before verifying whether the tap reached the page. */
+         private const val FALLBACK_MS = 300L
++
++        /** Seconda lettura del counter sentry prima del fallback DOM: dà al
++         *  renderer il tempo di processare un touch ancora in coda sotto lag
++         *  (anti-doppio-click, vedi verifyAndFallback). */
++        private const val FALLBACK_RECHECK_MS = 150L
+         /** Sentry replies: "I" = counter was missing and got installed,
+          *  "V<n>" = mousedown counter value (see page_inject.js). */
+         private const val SENTRY_INSTALLED = "I"
+diff --git a/app/src/main/java/com/scviewer/fire/web/JsInterface.kt b/app/src/main/java/com/scviewer/fire/web/JsInterface.kt
+index 8f85308..7ad1e89 100755
+--- a/app/src/main/java/com/scviewer/fire/web/JsInterface.kt
++++ b/app/src/main/java/com/scviewer/fire/web/JsInterface.kt
+@@ -22,7 +22,7 @@ class JsInterface(
+     private val onAdBlockHit: (String) -> Unit,
+     private val onVideoState: (Boolean) -> Unit,
+     private val onPageInfo: (String) -> Unit,
+-    private val onProgress: (Int, Int) -> Unit,
++    private val onProgress: (Int, Int, Long) -> Unit,
+     /** Poster recuperato dal JS per un titolo (dalla sua pagina titolo)
+      *  quando la pagina corrente (watch) non lo espone. */
+     private val onPosterFound: (Int, String) -> Unit,
+@@ -73,10 +73,14 @@ class JsInterface(
+     }
+ 
+     /** Called by the video agent every ~10 s while a film plays (and once on
+-     *  pause): position and duration in seconds of the active video. */
++     *  pause): position and duration in seconds of the active video.
++     *  [reportAtMs] = wall-clock della GENERAZIONE del report: il nativo
++     *  scarta i report generati prima dell'ultimo seek (stale per lag). */
+     @JavascriptInterface
+-    fun onProgress(positionSec: Int, durationSec: Int) {
+-        if (durationSec > 0 && positionSec >= 0) onProgress.invoke(positionSec, durationSec)
++    fun onProgress(positionSec: Int, durationSec: Int, reportAtMs: Long) {
++        if (durationSec > 0 && positionSec >= 0) {
++            onProgress.invoke(positionSec, durationSec, reportAtMs)
++        }
+     }
+ 
+     /** Called by page_inject.js when the loaded main frame looks like an
+@@ -175,12 +179,33 @@ class JsInterface(
+     }
+ 
+     private fun enqueue(text: String, ttlMs: Long) {
++        // Coalescing anti-desync: sotto lag del dispositivo l'agent consuma la
++        // coda più lentamente e i comandi si accodano — DUE "toggle-play" in
++        // fila si annullano a vicenda (net-zero: l'icona mostra un cambiamento
++        // che il video non ha fatto) e due seek consecutivi eseguirebbero il
++        // vecchio DOPO il nuovo. L'INTENZIONE PIÙ RECENTE vince: prima di
++        // accodare si rimuove l'equivalente pendente dello stesso intento.
++        cmdQueue.removeAll { sameIntent(it.text, text) }
+         if (cmdQueue.size > 8) cmdQueue.clear()
+         cmdQueue.add(Cmd(text, System.currentTimeMillis(), ttlMs))
+     }
+ 
++    /** TRUE quando due comandi portano lo stesso intento utente e il più
++     *  nuovo deve sostituire il più vecchio (toggle/play/pause sono la
++     *  stessa famiglia: l'ultimo comando di riproduzione vince). */
++    private fun sameIntent(a: String, b: String): Boolean {
++        val playbackCmds = setOf("toggle-play", "play", "pause")
++        if (a in playbackCmds && b in playbackCmds) return true
++        if (a.startsWith("seek-to:") && b.startsWith("seek-to:")) return true
++        return a == b && a == "skip-intro"
++    }
++
+     companion object {
+-        private const val TOGGLE_TTL_MS = 1500L
++        // 3000ms: sotto lag del dispositivo (GC, WebView occupato) la pressione
++        // del telecomando restava in coda oltre i 1500ms vecchi e veniva
++        // SCARTATA dal TTL → il tasto sembrava "non funzionare" (e un ri-premere
++        // produceva doppio toggle). 3s copre i picchi di lag tipici.
++        private const val TOGGLE_TTL_MS = 3000L
+         private const val SEEK_TTL_MS = 12_000L
+     }
+ }
+-- 
+2.47.3
+
+From c14f1a80bb7f3fe9c19d07d7c88d14867ee648cb Mon Sep 17 00:00:00 2001
+From: SCViewer Dev <dev@scviewer.local>
+Date: Fri, 1 Jan 2027 09:46:08 +0800
+Subject: [PATCH 5/8] =?UTF-8?q?fix=20cast:=20loop=20infinito=20di=20retry?=
+ =?UTF-8?q?=20sul=20load=20ERROR,=20tick=20mai=20fermato,=20leak=20callbac?=
+ =?UTF-8?q?k,=20seek=20=C2=B110=20con=20posizione=20stale?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- detectLoadFailure → castPlay(forceRefresh=true) resettava loadRetryTried:
+  ogni load ERROR ri-armava il retry e la catena ERROR→re-resolve→load
+  girava IN LOOP (a pilotarlo il tick 1s mai fermo). Ora castPlay prende
+  isRetry=true dal retry e NON resetta il flag: single-shot reale.
+- Tick 1s auto-stop quando non c'è player/sessione/fake (prima girava
+  per sempre: churn di rete e detectLoadFailure mai a riposo);
+  attach()/castPlay() lo riavviano.
+- RealPlayer: la Callback non registrata a campo si accumulava a ogni
+  load (pushSnapshot duplicati) — ora in campo e de-registrata in teardown.
+- RealPlayer.positionSec: dopo un seek approximateStreamPosition si
+  resetta fino al prossimo MediaStatus — il doppio ±10 veloce calcolava
+  il target dallo stesso punto e il secondo seek annullava il primo.
+  Floor = max(approx, status.currentTime, target ultimo seek [grazia 5s]).
+---
+ .../scviewer/fire/cast/SctvCastController.kt  | 81 ++++++++++++++-----
+ 1 file changed, 63 insertions(+), 18 deletions(-)
+
+diff --git a/app/src/main/java/com/scviewer/fire/cast/SctvCastController.kt b/app/src/main/java/com/scviewer/fire/cast/SctvCastController.kt
+index 601124b..2407c82 100644
+--- a/app/src/main/java/com/scviewer/fire/cast/SctvCastController.kt
++++ b/app/src/main/java/com/scviewer/fire/cast/SctvCastController.kt
+@@ -158,14 +158,26 @@ class SctvCastController private constructor(private val appCtx: Context) {
+             pushSnapshot()
+         }
+ 
++        /** Callback tenuta in CAMPO: teardown la DE-registra. Prima veniva
++         *  registrata una Callback NUOVA a ogni load e mai rimossa — una per
++         *  riproduzione si accumulava per la vita dell'app (pushSnapshot
++         *  duplicati e churn). */
++        private val statusCallback = object : RemoteMediaClient.Callback() {
++            override fun onStatusUpdated() = pushSnapshot()
++            override fun onMetadataUpdated() = pushSnapshot()
++        }
++
++        /** Floor dopo un seek: approximateStreamPosition si RESETTA fino al
++         *  prossimo MediaStatus — il doppio ±10 veloce calcolava il target
++         *  DALLO STESSO punto e il secondo seek annullava il primo (desync).
++         *  Finché lo status reale non riprende (o dopo 5s di grazia) la
++         *  posizione riportata non scende sotto il target dell'ultimo seek. */
++        @Volatile private var seekFloorSec = -1
++        @Volatile private var seekFloorAtMs = 0L
++
+         init {
+             runCatching { client.addProgressListener(progressListener, 1000L) }
+-            runCatching {
+-                client.registerCallback(object : RemoteMediaClient.Callback() {
+-                    override fun onStatusUpdated() = pushSnapshot()
+-                    override fun onMetadataUpdated() = pushSnapshot()
+-                })
+-            }
++            runCatching { client.registerCallback(statusCallback) }
+         }
+ 
+         override fun isFake(): Boolean = false
+@@ -177,8 +189,15 @@ class SctvCastController private constructor(private val appCtx: Context) {
+             MediaStatus.PLAYER_STATE_BUFFERING -> "buffering"
+             else -> "idle"
+         }
+-        override fun positionSec(): Int =
+-            (client.approximateStreamPosition / 1000L).toInt().coerceAtLeast(0)
++        override fun positionSec(): Int {
++            val approx = (client.approximateStreamPosition / 1000L).toInt().coerceAtLeast(0)
++            val statusPos = ((client.mediaStatus?.currentTime ?: 0L) / 1000L).toInt().coerceAtLeast(0)
++            val base = maxOf(approx, statusPos)
++            val floor = seekFloorSec
++            return if (floor > base &&
++                android.os.SystemClock.elapsedRealtime() - seekFloorAtMs < 5000L
++            ) floor else base
++        }
+         override fun durationSec(): Int =
+             (client.streamDuration / 1000L).toInt().coerceAtLeast(0)
+         override fun hasTextTracks(): Boolean =
+@@ -193,10 +212,15 @@ class SctvCastController private constructor(private val appCtx: Context) {
+ 
+         override fun play() = runCatching { client.play() }.let { }
+         override fun pause() = runCatching { client.pause() }.let { }
+-        override fun seekTo(sec: Int) = runCatching { client.seek(sec * 1000L) }.let { }
++        override fun seekTo(sec: Int) {
++            seekFloorSec = sec
++            seekFloorAtMs = android.os.SystemClock.elapsedRealtime()
++            runCatching { client.seek(sec * 1000L) }.let { }
++        }
+ 
+         override fun teardown() {
+             runCatching { client.removeProgressListener(progressListener) }
++            runCatching { client.unregisterCallback(statusCallback) }
+         }
+     }
+ 
+@@ -286,15 +310,29 @@ class SctvCastController private constructor(private val appCtx: Context) {
+     private val mainHandler = Handler(Looper.getMainLooper())
+     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+ 
+-    /** Tick 1s: avanza il player finto, push snapshot, salvataggi. */
++    /** Tick 1s: avanza il player finto, push snapshot, salvataggi.
++     *  AUTO-STOP: senza player, senza sessione reale e senza fake non c'è
++     *  nulla da pollare — prima girava PER SEMRE (churn di rete/log e
++     *  detectLoadFailure mai a riposo). attach()/castPlay() lo riavviano. */
+     private val tickRunnable = object : Runnable {
+         override fun run() {
+             tick()
++            if (currentPlayer == null && !isRealSessionActive() && !fakeActive) {
++                tickStarted = false
++                return
++            }
+             mainHandler.postDelayed(this, 1000L)
+         }
+     }
+     private var tickStarted = false
+ 
++    private fun ensureTick() {
++        if (!tickStarted) {
++            tickStarted = true
++            mainHandler.post(tickRunnable)
++        }
++    }
++
+     // -- Snapshot ----------------------------------------------------------------
+ 
+     data class Snapshot(
+@@ -393,10 +431,7 @@ class SctvCastController private constructor(private val appCtx: Context) {
+         host = newHost
+         ensureCastContext()
+         registerSessionListener()
+-        if (!tickStarted) {
+-            tickStarted = true
+-            mainHandler.post(tickRunnable)
+-        }
++        ensureTick()
+     }
+ 
+     /** Detach da SctvActivity.onDestroy. */
+@@ -531,12 +566,17 @@ class SctvCastController private constructor(private val appCtx: Context) {
+      * (StreamResolver fa IO + WebView headless): chiamare da un scope Main.
+      * true = load inviato; false = risoluzione/sessione fallita (il chiamante
+      * segnala l'errore in UI).
++     *
++     * [isRetry]: chiamata da detectLoadFailure dopo un load ERROR — NON deve
++     * resettare loadRetryTried, altrimenti ogni fallimento ri-armava il retry
++     * e la catena "ERROR → re-resolve → load → ERROR" girava IN LOOP (il
++     * singolo shot diventava infinito, con il tick 1s a pilotarlo).
+      */
+-    suspend fun castPlay(meta: CastMeta, forceRefresh: Boolean = false): Boolean {
++    suspend fun castPlay(meta: CastMeta, forceRefresh: Boolean = false, isRetry: Boolean = false): Boolean {
+         currentLang = meta.lang
+         // -- Percorso FINTO (debug): nessuna rete, stub in memoria -----------
+         if (fakeActive && !isRealSessionActive()) {
+-            loadRetryTried = false
++            if (!isRetry) loadRetryTried = false
+             currentPlayer?.teardown()
+             currentPlayer = FakePlayer(FAKE_DURATION_SEC)
+             currentMeta = meta
+@@ -589,7 +629,10 @@ class SctvCastController private constructor(private val appCtx: Context) {
+             .setCustomData(meta.toCustomData())
+             .build()
+ 
+-        loadRetryTried = false
++        // Il retry NON ri-arma il flag: vedi doc [isRetry] — senza questo,
++        // ogni load ERROR ri-generava un nuovo ciclo di re-resolve + load
++        // a loop infinito.
++        if (!isRetry) loadRetryTried = false
+         currentPlayer?.teardown()
+         currentPlayer = RealPlayer(client)
+         currentMeta = meta
+@@ -946,6 +989,8 @@ class SctvCastController private constructor(private val appCtx: Context) {
+             meta.titleId,
+             if (meta.type == "tv") episodeIdOf(meta) else 0
+         )
+-        scope.launch { castPlay(meta, forceRefresh = true) }
++        // isRetry=true: NON resetta loadRetryTried (qui è già true) — il
++        // retry resta single-shot anche se il secondo load fallisce.
++        scope.launch { castPlay(meta, forceRefresh = true, isRetry = true) }
+     }
+ }
+-- 
+2.47.3
+
+From 70281b1b2dbcf55e73a09e217e3432a8a9f21b54 Mon Sep 17 00:00:00 2001
+From: SCViewer Dev <dev@scviewer.local>
+Date: Fri, 1 Jan 2027 09:56:40 +0800
+Subject: [PATCH 6/8] fix cast: proxy media sul telefono (DNS/cookie/CORS del
+ receiver risolti) + boot receiver custom anti-race + errori visibili
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+PERCHÉ IL CAST NON FUNZIONAVA:
+- il receiver riceveva il master HLS PUBBLICO del CDN, ma il Chromecast
+  NON passa dal DNS-over-HTTPS del telefono: in Italia il DNS del router
+  può dirottare i domini vixcloud (blocco AGCOM) → receiver idle/ERROR
+  silenzioso; alcuni edge vogliono i cookie della sessione sito; il
+  Default Media Receiver vuole header CORS che il CDN non manda.
+- detectLoadFailure→castPlay(forceRefresh) resettava loadRetryTried:
+  ogni load ERROR ri-armava il retry → loop infinito ERROR→re-resolve→load
+  (già corretto nel commit precedente, qui si completa l'integrazione).
+
+FIX (CastMediaProxy, nuovo):
+- server HTTP sul telefono bind 0.0.0.0: il receiver scarica TUTTO DAL
+  TELEFONO (http://<ip-lan>:<port>/c/<sid>/m) — fetch upstream con DoH
+  (LocalDohProxy.dns) + cookie WebView + UA desktop, playlist (master,
+  variant, EXT-X-MEDIA audio, EXT-X-KEY, EXT-X-MAP) riscritte verso
+  /c/<sid>/u/<b64url>, segmenti in passthrough con Range/206/Content-Range,
+  Access-Control-Allow-Origin:* su ogni risposta + preflight OPTIONS.
+- sid random per sessione (nessun relay aperto sulla LAN), watchdog idle
+  15min → stop, IP LAN via NetworkInterface (wlan/eth site-local IPv4).
+- castPlay usa il proxy con fallback all'URL diretto se non parte.
+- boot receiver custom ANTI-RACE (receiver.js): il bootReady poteva essere
+  spedito prima che il sender registrasse la callback del namespace e
+  veniva PERSO → receiver bloccato su 'Attendo dati' per sempre. Ora
+  retry con backoff (6 tentativi, flag __bootReceived) e il telefono
+  pusha il payload PROATTIVAMENTE a sessione avviata (doppia ridondanza).
+- onSessionStartFailed ora emette 'failed:<code>' (errore visibile in UI
+  nel commit seguente); positionSec usa streamPosition oltre approximate
+  (che si resetta dopo un seek).
+---
+ app/src/main/assets/receiver/receiver.js      |  17 +-
+ .../scviewer/fire/cast/SctvCastController.kt  |  23 +-
+ .../scviewer/fire/network/CastMediaProxy.kt   | 484 ++++++++++++++++++
+ 3 files changed, 520 insertions(+), 4 deletions(-)
+ create mode 100644 app/src/main/java/com/scviewer/fire/network/CastMediaProxy.kt
+
+diff --git a/app/src/main/assets/receiver/receiver.js b/app/src/main/assets/receiver/receiver.js
+index 682a40f..4441a44 100644
+--- a/app/src/main/assets/receiver/receiver.js
++++ b/app/src/main/assets/receiver/receiver.js
+@@ -203,6 +203,7 @@ window.__sctvReceive = function (ev) {
+     const d = ev.d || {};
+     switch (ev.t) {
+       case 'boot':
++        window.__bootReceived = true;   // ferma i retry di tryBoot (vedi AVVIO)
+         state.catalog = Array.isArray(d.catalog) ? d.catalog : [];
+         state.rows = d.rows || {};
+         state.myList = Array.isArray(d.myList) ? d.myList : [];
+@@ -580,6 +581,20 @@ setInterval(tickClock, 30_000);
+ tickClock();
+ 
+ // Boot: chiedi al telefono il payload completo (come bootReady della WebView).
++// RETRY (anti-blocco): il sender registra la callback del namespace SOLO
++// dentro onSessionStarted — un bootReady spedito PRIMA viene perso e il
++// receiver restava bloccato su "Attendo dati dal telefono…" per sempre
++// (nessun retry, nessun timeout). Retry con backoff crescente finché il
++// boot arriva (flag __bootReceived in __sctvReceive) o si esauriscono i
++// tentativi (~27s totali). Il telefono in più pusha il payload PROATTIVAMENTE
++// a sessione avviata (SctvActivity): doppia ridondanza sullo stesso race.
+ startReceiver();
+-window.AndroidJs.bootReady();
++let __bootTries = 0;
++function tryBoot() {
++  if (window.__bootReceived) return;
++  window.AndroidJs.bootReady();
++  __bootTries++;
++  if (__bootTries <= 6) setTimeout(tryBoot, 1200 * __bootTries);
++}
++tryBoot();
+ setStatus('Attendo dati dal telefono…');
+diff --git a/app/src/main/java/com/scviewer/fire/cast/SctvCastController.kt b/app/src/main/java/com/scviewer/fire/cast/SctvCastController.kt
+index 2407c82..bb40574 100644
+--- a/app/src/main/java/com/scviewer/fire/cast/SctvCastController.kt
++++ b/app/src/main/java/com/scviewer/fire/cast/SctvCastController.kt
+@@ -191,7 +191,7 @@ class SctvCastController private constructor(private val appCtx: Context) {
+         }
+         override fun positionSec(): Int {
+             val approx = (client.approximateStreamPosition / 1000L).toInt().coerceAtLeast(0)
+-            val statusPos = ((client.mediaStatus?.currentTime ?: 0L) / 1000L).toInt().coerceAtLeast(0)
++            val statusPos = ((client.mediaStatus?.streamPosition ?: 0L) / 1000L).toInt().coerceAtLeast(0)
+             val base = maxOf(approx, statusPos)
+             val floor = seekFloorSec
+             return if (floor > base &&
+@@ -495,6 +495,10 @@ class SctvCastController private constructor(private val appCtx: Context) {
+         }
+         override fun onSessionStartFailed(session: CastSession, error: Int) {
+             Log.w(TAG, "Cast session start failed: $error")
++            // Errore VISIBILE: prima l'utente vedeva solo "il cast non funziona"
++            // senza alcun segnale (il codice dice receiver non registrato/
++            // non raggiungibile, rete diversa, GMS vecchio...).
++            sessionUiListener?.invoke("failed:$error")
+         }
+         override fun onSessionResuming(session: CastSession, sessionId: String) {}
+         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
+@@ -610,6 +614,19 @@ class SctvCastController private constructor(private val appCtx: Context) {
+             return false
+         }
+ 
++        // -- C2 (cast proxy): il Chromecast NON usa il DoH del telefono e
++        //    alcuni edge vogliono i cookie della sessione — in Italia il DNS
++        //    del router può dirottare i domini vixcloud (blocco AGCOM) e il
++        //    receiver finiva idle/ERROR senza spiegazioni. Il receiver ora
++        //    scarica TUTTO DAL TELEFONO (proxy 0.0.0.0: fetch upstream con
++        //    DoH + cookie + UA desktop, playlist riscritte, CORS aggiunto).
++        //    Fallback: se il proxy non parte, URL diretto (comportamento vecchio).
++        val servedUrl = com.scviewer.fire.network.CastMediaProxy.proxied(
++            appCtx,
++            masterUrl,
++            currentDomain().trimEnd('/') + "/"
++        ) ?: masterUrl
++
+         // -- MediaInfo ---------------------------------------------------------
+         val metadata = MediaMetadata(
+             if (meta.type == "tv") MediaMetadata.MEDIA_TYPE_TV_SHOW else MediaMetadata.MEDIA_TYPE_MOVIE
+@@ -622,7 +639,7 @@ class SctvCastController private constructor(private val appCtx: Context) {
+                 runCatching { addImage(WebImage(android.net.Uri.parse(meta.poster))) }
+             }
+         }
+-        val mediaInfo = MediaInfo.Builder(masterUrl)
++        val mediaInfo = MediaInfo.Builder(servedUrl)
+             .setContentType("application/vnd.apple.mpegurl")
+             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+             .setMetadata(metadata)
+@@ -643,7 +660,7 @@ class SctvCastController private constructor(private val appCtx: Context) {
+             // (startPositionSec = resume di ProgressStore, schema PlayerActivity).
+             client.load(mediaInfo, true, meta.startPositionSec.coerceAtLeast(0) * 1000L)
+             Log.i(TAG, "loadItem → ${meta.title} (${meta.episodeLabel()}) " +
+-                "start=${meta.startPositionSec}s master=${masterUrl.substringBefore('&')}")
++                "start=${meta.startPositionSec}s served=${servedUrl.substringBefore('&')}")
+             pushSnapshot()
+             true
+         }.onFailure {
+diff --git a/app/src/main/java/com/scviewer/fire/network/CastMediaProxy.kt b/app/src/main/java/com/scviewer/fire/network/CastMediaProxy.kt
+new file mode 100644
+index 0000000..fbb30a3
+--- /dev/null
++++ b/app/src/main/java/com/scviewer/fire/network/CastMediaProxy.kt
+@@ -0,0 +1,484 @@
++package com.scviewer.fire.network
++
++import android.content.Context
++import android.util.Log
++import android.webkit.CookieManager
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import java.io.BufferedInputStream
++import java.io.ByteArrayOutputStream
++import java.io.InputStream
++import java.io.OutputStream
++import java.net.Inet4Address
++import java.net.NetworkInterface
++import java.net.ServerSocket
++import java.net.Socket
++import java.net.URI
++import java.util.Base64
++import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.ExecutorService
++import java.util.concurrent.Executors
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicLong
++
++/**
++ * CastMediaProxy (C2 — fix "il cast non funziona"): mini HTTP server sul
++ * TELEFONO, bindato su 0.0.0.0, che serve al Chromecast il master HLS e
++ * tutti i segmenti/chiavi, fetchandoli a monte dal CDN con le CREDENZIALI
++ * del telefono.
++ *
++ * PERCHÉ: l'URL inviato al receiver oggi è il master HLS PUBBLICO del CDN,
++ * ma il Chromecast NON passa dal DNS-over-HTTPS del telefono — in Italia il
++ * DNS del router può dirottare i domini vixcloud verso il blocco AGCOM
++ * (il telefono lo aggira con LocalDohProxy, il cast no). In più alcuni edge
++ * vogliono i cookie della sessione sito e il Default Media Receiver vuole
++ * header CORS che il CDN non manda. Risultato: receiver idle/ERROR e il
++ * cast "non funziona" senza nessuna indicazione.
++ *
++ * COME: castPlay risolve il master (StreamResolver) e invece di passare al
++ * receiver l'URL CDN passa `http://<ip-lan-telefono>:<port>/c/<sid>/m`:
++ *  - GET /c/<sid>/m         → fetch master upstream, RISCRITTA: ogni URI
++ *    dentro la playlist (variant, EXT-X-MEDIA audio, EXT-X-KEY, EXT-X-MAP)
++ *    diventa http://<ip>:<port>/c/<sid>/u/<b64url>;
++ *  - GET /c/<sid>/u/<b64>   → fetch upstream (cookie di sessione + UA
++ *    desktop + Range passthrough): se la risposta è un'altra playlist la
++ *    riscrive a sua volta, altrimenti passa i byte (206/Content-Range
++ *    preservati);
++ *  - su OGNI risposta: Access-Control-Allow-Origin:* (DMR/CORS).
++ *
++ * Il telefono risolve i DNS via DoH ([LocalDohProxy.dns]) e manda i cookie
++ * della WebView: il receiver non deve sapere NIENTE del sito.
++ *
++ * Ciclo di vita: start on demand alla prima proxied(); auto-stop dopo
++ * [IDLE_STOP_MS] senza richieste (thread daemon). sid = token random per
++ * sessione: senza, il telefono sarebbe un relay aperto sulla LAN.
++ */
++object CastMediaProxy {
++
++    private const val TAG = "CastMediaProxy"
++    private const val IDLE_STOP_MS = 15 * 60_000L
++    private const val HEADER_LIMIT = 64 * 1024
++
++    /** UA desktop: stesso fingerprint delle fetch di StreamResolver/download. */
++    private const val DESKTOP_UA =
++        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
++
++    private class Session(val upstreamUrl: String, val referer: String, val createdAt: Long)
++
++    private val sessions = ConcurrentHashMap<String, Session>()
++    private val lastRequestAt = AtomicLong(0L)
++
++    @Volatile private var serverSocket: ServerSocket? = null
++    @Volatile private var started = false
++    @Volatile var port: Int = 0
++        private set
++    @Volatile private var lanIp: String = ""
++
++    private val pool: ExecutorService by lazy {
++        Executors.newCachedThreadPool { r ->
++            Thread(r, "sctv-cast-proxy").apply { isDaemon = true }
++        }
++    }
++
++    /** Client per le fetch upstream: DoH del telefono + cookie WebView + UA
++     *  desktop. Timeout generosi (i segmenti possono essere lenti). */
++    private val client: OkHttpClient by lazy {
++        OkHttpClient.Builder()
++            .dns(LocalDohProxy.dns)
++            .connectTimeout(10, TimeUnit.SECONDS)
++            .readTimeout(30, TimeUnit.SECONDS)
++            .followRedirects(true)
++            .build()
++    }
++
++    /** Ip LAN del telefono (IPv4 site-local su interfaccia wifi/eth, mai
++     *  loopback): è l'indirizzo che il Chromecast deve raggiungere. */
++    private fun findLanIp(): String {
++        return runCatching {
++            val candidates = mutableListOf<String>()
++            val en = NetworkInterface.getNetworkInterfaces() ?: return@runCatching ""
++            while (en.hasMoreElements()) {
++                val ni = en.nextElement() as? NetworkInterface ?: continue
++                if (!ni.isUp || ni.isLoopback || ni.isVirtual) continue
++                val name = ni.name ?: ""
++                // Solo interfacce locali vere: wlan/eth (le rmnet/tun sono
++                // cellulari/VPN — il Chromecast non le raggiungerebbe).
++                if (!(name.startsWith("wlan") || name.startsWith("eth") || name.startsWith("swlan"))) continue
++                for (addr in ni.inetAddresses) {
++                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
++                        val h = addr.hostAddress ?: continue
++                        // site-local 192.168/10./172.16-31
++                        if (h.startsWith("192.168.") || h.startsWith("10.") ||
++                            h.startsWith("172.")
++                        ) candidates.add(h)
++                    }
++                }
++            }
++            candidates.firstOrNull() ?: ""
++        }.getOrDefault("")
++    }
++
++    /** Avvia il server se non attivo. false = impossibile (raro). */
++    private fun start(): Boolean {
++        if (started && serverSocket?.isClosed == false && lanIp.isNotBlank()) return true
++        synchronized(this) {
++            if (started && serverSocket?.isClosed == false && lanIp.isNotBlank()) return true
++            runCatching {
++                val ip = findLanIp()
++                if (ip.isBlank()) {
++                    Log.w(TAG, "nessun IP LAN trovato (wifi assente?)")
++                    return false
++                }
++                val ss = ServerSocket()
++                ss.reuseAddress = true
++                ss.bind(java.net.InetSocketAddress(0))  // 0.0.0.0 — raggiungibile dal cast
++                serverSocket = ss
++                port = ss.localPort
++                lanIp = ip
++                started = true
++                lastRequestAt.set(System.currentTimeMillis())
++                Thread({ acceptLoop(ss) }, "sctv-cast-accept").apply {
++                    isDaemon = true; start()
++                }
++                Thread({
++                    // Watchdog idle: dopo IDLE_STOP_MS senza richieste si ferma.
++                    while (started) {
++                        Thread.sleep(60_000L)
++                        if (System.currentTimeMillis() - lastRequestAt.get() > IDLE_STOP_MS) {
++                            Log.i(TAG, "idle ${IDLE_STOP_MS / 60000}min → stop proxy cast")
++                            stop()
++                            break
++                        }
++                    }
++                }, "sctv-cast-idle").apply { isDaemon = true; start() }
++                Log.i(TAG, "cast proxy su $ip:$port")
++                return true
++            }.onFailure { Log.w(TAG, "avvio cast proxy fallito", it) }
++            started = false
++            return false
++        }
++    }
++
++    fun stop() {
++        synchronized(this) {
++            started = false
++            runCatching { serverSocket?.close() }
++            serverSocket = null
++            sessions.clear()
++            Log.i(TAG, "cast proxy fermato")
++        }
++    }
++
++    /**
++     * URL da passare al receiver PER [upstreamUrl] (master HLS decorato con
++     * token/h/lang). null = proxy non disponibile → il chiamante usa
++     * l'URL diretto (fallback comportamento vecchio).
++     */
++    fun proxied(context: Context, upstreamUrl: String, referer: String): String? {
++        if (upstreamUrl.isBlank()) return null
++        if (!start()) return null
++        val sid = newSessionId()
++        sessions[sid] = Session(upstreamUrl, referer, System.currentTimeMillis())
++        lastRequestAt.set(System.currentTimeMillis())
++        val url = "http://$lanIp:$port/c/$sid/m"
++        Log.i(TAG, "master servito via proxy: $url  (upstream=${upstreamUrl.substringBefore("token=")}…)")
++        return url
++    }
++
++    private fun newSessionId(): String {
++        val buf = ByteArray(10)
++        java.security.SecureRandom().nextBytes(buf)
++        return Base64.getUrlEncoder().withoutPadding().encodeToString(buf)
++    }
++
++    // ------------------------------------------------------------ server loop
++
++    private fun acceptLoop(ss: ServerSocket) {
++        while (started && !ss.isClosed) {
++            val client = try {
++                ss.accept()
++            } catch (t: Throwable) {
++                break
++            }
++            try {
++                pool.execute { handleClient(client) }
++            } catch (t: Throwable) {
++                runCatching { client.close() }
++            }
++        }
++    }
++
++    private fun handleClient(client: Socket) {
++        try {
++            client.soTimeout = 60_000
++            client.tcpNoDelay = true
++            val input = BufferedInputStream(client.getInputStream(), 32 * 1024)
++            val header = readHeaderBlock(input) ?: return
++            val lines = header.split("\r\n")
++            val reqLine = lines.firstOrNull() ?: return
++            val parts = reqLine.split(" ")
++            if (parts.size < 2) return
++            val method = parts[0].uppercase()
++            val path = parts[1]
++            lastRequestAt.set(System.currentTimeMillis())
++
++            // CORS preflight (il receiver/DMR può farlo prima del GET).
++            if (method == "OPTIONS") {
++                writeResponse(client, 204, "No Content", mapOf(
++                    "Access-Control-Allow-Origin" to "*",
++                    "Access-Control-Allow-Headers" to "Range,Origin,Accept",
++                    "Access-Control-Allow-Methods" to "GET,OPTIONS",
++                    "Access-Control-Max-Age" to "86400"
++                ), null)
++                return
++            }
++            if (method != "GET") {
++                writeResponse(client, 405, "Method Not Allowed", corsHeaders(), null)
++                return
++            }
++            val range = lines.firstOrNull {
++                it.startsWith("Range:", ignoreCase = true)
++            }?.substringAfter(':')?.trim()
++
++            val m = Regex("^/c/([A-Za-z0-9_\\-]+)/(m|u)/(.+)$").find(path)
++            val sid = m?.groupValues?.get(1)
++            val kind = m?.groupValues?.get(2)
++            val token = m?.groupValues?.get(3)
++            val session = sid?.let { sessions[it] }
++            if (session == null) {
++                Log.w(TAG, "richiesta con sid sconosciuto: $path")
++                writeResponse(client, 404, "Not Found", corsHeaders(), null)
++                return
++            }
++            when (kind) {
++                "m" -> servePlaylist(client, sid ?: "", session, session.upstreamUrl, range)
++                "u" -> {
++                    val upstream = decodeUpstreamUrl(token ?: "")
++                    if (upstream == null) {
++                        writeResponse(client, 400, "Bad Request", corsHeaders(), null)
++                        return
++                    }
++                    serveUpstream(client, sid ?: "", session, upstream, range)
++                }
++                else -> writeResponse(client, 404, "Not Found", corsHeaders(), null)
++            }
++        } catch (t: Throwable) {
++            Log.d(TAG, "connessione cast chiusa: ${t.message}")
++        } finally {
++            runCatching { client.close() }
++        }
++    }
++
++    private fun decodeUpstreamUrl(token: String): String? {
++        return runCatching {
++            val decoded = String(
++                Base64.getUrlDecoder().decode(
++                    if (token.length % 4 == 2) token else token.padEnd(token.length + (4 - token.length % 4) % 4, '=')
++                ), Charsets.UTF_8
++            )
++            // Solo http(s) — il proxy non è un relay generico.
++            if (decoded.startsWith("https://") || decoded.startsWith("http://")) decoded else null
++        }.getOrNull()
++    }
++
++    // ------------------------------------------------------------- upstream
++
++    private fun fetchUpstream(session: Session, url: String, range: String?): okhttp3.Response? {
++        return runCatching {
++            val b = Request.Builder().url(url)
++                .header("User-Agent", DESKTOP_UA)
++                .header("Accept", "*/*")
++                .header("Referer", session.referer)
++            runCatching { CookieManager.getInstance().getCookie(URI(url).host) }
++                .getOrNull()?.takeIf { it.isNotBlank() }?.let { b.header("Cookie", it) }
++            range?.takeIf { it.isNotBlank() }?.let { b.header("Range", it) }
++            client.newCall(b.build()).execute()
++        }.onFailure { Log.w(TAG, "upstream fetch failed $url: ${it.message}") }.getOrNull()
++    }
++
++    /** Serving di una playlist (master o variant): rewrite URI → proxy. */
++    private fun servePlaylist(
++        client: Socket,
++        sid: String,
++        session: Session,
++        playlistUrl: String,
++        range: String?
++    ) {
++        val resp = fetchUpstream(session, playlistUrl, range)
++        if (resp == null || !resp.isSuccessful) {
++            Log.w(TAG, "playlist non servibile HTTP ${resp?.code ?: -1}: $playlistUrl")
++            writeResponse(client, 502, "Bad Gateway", corsHeaders(), null)
++            resp?.close()
++            return
++        }
++        resp.use { r ->
++            val body = r.body?.bytes() ?: ByteArray(0)
++            val rewritten = rewritePlaylist(String(body, Charsets.UTF_8), playlistUrl, sid)
++            val out = rewritten.toByteArray(Charsets.UTF_8)
++            writeResponse(
++                client, 200, "OK",
++                corsHeaders() + mapOf(
++                    "Content-Type" to (r.header("Content-Type") ?: "application/vnd.apple.mpegurl"),
++                    "Cache-Control" to "no-store"
++                ),
++                out.inputStream(), out.size.toLong()
++            )
++        }
++    }
++
++    /** Serving di segmento/chiave/init: pass-through dei byte (e degli header
++     *  Range). Se è una m3u8 passante (master referenziata direttamente)
++     *  la riscrive come le altre. */
++    private fun serveUpstream(client: Socket, sid: String, session: Session, url: String, range: String?) {
++        val resp = fetchUpstream(session, url, range) ?: run {
++            writeResponse(client, 502, "Bad Gateway", corsHeaders(), null)
++            return
++        }
++        resp.use { r ->
++            val ctype = r.header("Content-Type") ?: ""
++            if (ctype.contains("mpegurl") || url.substringBefore('?').endsWith(".m3u8")) {
++                val body = r.body?.bytes() ?: ByteArray(0)
++                val rewritten = rewritePlaylist(String(body, Charsets.UTF_8), url, sid)
++                    .toByteArray(Charsets.UTF_8)
++                writeResponse(
++                    client, r.code, statusText(r.code),
++                    corsHeaders() + mapOf(
++                        "Content-Type" to (ctype.ifBlank { "application/vnd.apple.mpegurl" }),
++                        "Cache-Control" to "no-store"
++                    ),
++                    rewritten.inputStream(), rewritten.size.toLong()
++                )
++                return
++            }
++            val headers = mutableMapOf<String, String>()
++            for (name in listOf("Content-Type", "Content-Range", "Accept-Ranges")) {
++                r.header(name)?.let { headers[name] = it }
++            }
++            if (headers["Content-Type"].isNullOrBlank()) {
++                headers["Content-Type"] = "application/octet-stream"
++            }
++            headers.putAll(corsHeaders())
++            val len = r.body?.contentLength() ?: -1L
++            writeResponse(client, r.code, statusText(r.code), headers, r.body?.byteStream(), len)
++            // NB: il body viene pumpato dentro writeResponse; la close di resp
++            // (use) avviene dopo il pump perché writeResponse è sincrono.
++        }
++    }
++
++    /** Riscrittura playlist: ogni URI (righe dirette, URI="...", EXT-X-MAP)
++     *  diventa un URL del proxy STESSA sessione. I commenti senza URI
++     *  restano invariati. */
++    private fun rewritePlaylist(text: String, baseUrl: String, sid: String): String {
++        val base = runCatching { URI(baseUrl) }.getOrNull() ?: return text
++        return text.lineSequence().joinToString("\n") { raw ->
++            val line = raw.trimEnd('\r')
++            if (line.isBlank()) return@joinToString line
++            if (line.startsWith("#")) {
++                // Direttive con URI="..." — solo attribute URI, NON IV= (hex).
++                val m = Regex("URI=\"([^\"]+)\"").find(line) ?: return@joinToString line
++                val abs = resolveUri(base, m.groupValues[1]) ?: return@joinToString line
++                line.replaceRange(m.range, "URI=\"${localUrl(abs, sid)}\"")
++            } else {
++                // Riga URI diretta (segmento / variante / chiave da playlist legacy)
++                val abs = resolveUri(base, line) ?: return@joinToString line
++                localUrl(abs, sid)
++            }
++        }
++    }
++
++    private fun resolveUri(base: URI, ref: String): String? {
++        return runCatching {
++            val abs = base.resolve(ref.trim())
++            val s = abs.toString()
++            if (s.startsWith("https://") || s.startsWith("http://")) s else null
++        }.getOrNull()
++    }
++
++    private fun localUrl(absUrl: String, sid: String): String {
++        val b64 = Base64.getUrlEncoder().withoutPadding()
++            .encodeToString(absUrl.toByteArray(Charsets.UTF_8))
++        return "http://$lanIp:$port/c/$sid/u/$b64"
++    }
++
++    // ------------------------------------------------------------- response
++
++    private fun corsHeaders(): Map<String, String> = mapOf(
++        "Access-Control-Allow-Origin" to "*",
++        "Access-Control-Expose-Headers" to "Content-Length,Content-Range"
++    )
++
++    private fun writeResponse(
++        client: Socket,
++        code: Int,
++        text: String,
++        headers: Map<String, String>,
++        body: InputStream?,
++        contentLength: Long = 0L
++    ) {
++        val out = client.getOutputStream()
++        val sb = StringBuilder()
++        sb.append("HTTP/1.1 ").append(code).append(' ').append(text).append("\r\n")
++        sb.append("Connection: close\r\n")
++        for ((k, v) in headers) sb.append(k).append(": ").append(v).append("\r\n")
++        when {
++            body == null -> sb.append("Content-Length: 0\r\n")
++            contentLength >= 0 -> sb.append("Content-Length: ").append(contentLength).append("\r\n")
++            else -> sb.append("Transfer-Encoding: identity\r\n")  // close-delimited
++        }
++        sb.append("\r\n")
++        out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
++        out.flush()
++        if (body != null) {
++            val buf = ByteArray(32 * 1024)
++            body.use { ins ->
++                while (true) {
++                    val n = ins.read(buf)
++                    if (n < 0) break
++                    out.write(buf, 0, n)
++                }
++                out.flush()
++            }
++        }
++    }
++
++    private fun statusText(code: Int): String = when (code) {
++        200 -> "OK"
++        206 -> "Partial Content"
++        302 -> "Found"
++        403 -> "Forbidden"
++        404 -> "Not Found"
++        416 -> "Range Not Satisfiable"
++        502 -> "Bad Gateway"
++        else -> "Status"
++    }
++
++    // ---------------------------------------------------------------- utils
++
++    private fun readHeaderBlock(input: BufferedInputStream): String? {
++        val out = ByteArrayOutputStream()
++        var state = 0
++        while (out.size() < HEADER_LIMIT) {
++            val b = input.read()
++            if (b < 0) return null
++            out.write(b)
++            when (state) {
++                0 -> state = if (b == '\r'.code) 1 else 0
++                1 -> state = when (b) {
++                    '\n'.code -> 2
++                    '\r'.code -> 1
++                    else -> 0
++                }
++                2 -> state = when (b) {
++                    '\r'.code -> 3
++                    '\n'.code -> 0
++                    else -> 0
++                }
++                else -> {
++                    if (b == '\n'.code) return out.toString("ISO-8859-1")
++                    state = if (b == '\r'.code) 3 else 0
++                }
++            }
++        }
++        return null
++    }
++}
+-- 
+2.47.3
+
+From 0fa097e80094c75dcfb3170b1f39508b63469049 Mon Sep 17 00:00:00 2001
+From: SCViewer Dev <dev@scviewer.local>
+Date: Fri, 1 Jan 2027 09:56:40 +0800
+Subject: [PATCH 7/8] fix download: token morti senza via d'uscita, abort al
+ primo segmento fallito, Movy senza fallback, notifiche mai visibili
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+PERCHÉ IL DOWNLOAD NON FUNZIONAVA:
+- cache master 30gg con expires==0 trattata come 'mai scadenza': un token
+  di vita breve restava in cache per un mese e il re-tap riusava lo STESSO
+  URL morto per sempre (nessuna invalidazione dal downloader);
+- UN solo segmento 403/429/timeout abortiva l'intero download (no retry
+  per segmento; edge failover solo su 5xx/404, non su 403/429);
+- percorso Movy (default ON): un fallimento DOPO l'inizio abortiva tutto
+  anche quando lo stream SC 720p funzionava;
+- POST_NOTIFICATIONS richiesto solo nel cast: su Android 13+ le notifiche
+  di download erano silenziosamente no-op (l'utente non vedeva nulla);
+- entry COMPLETED con file cancellati → bottone download muto per sempre;
+- update throttled DROPPAVA gli update in memoria e poteva persistere su
+  disco uno stato non presente in RAM (segmentsTotal a 0).
+
+FIX:
+- DownloadManager.downloadWithFreshMaster: su 'master: HTTP x'/'Master HLS
+  senza varianti' → StreamResolver.invalidate + ri-risoluzione (WebView
+  headless NON attachata, host=null: la ri-risoluzione ora funziona anche
+  da background) + secondo tentativo + entry.masterUrl aggiornata;
+- StreamResolver.isFresh: expires assente = cap 10 MINUTI (non più 30gg);
+- HlsDownloader.downloadSegment: retry 4 tentativi con backoff
+  600ms/2s/5s; tolleranza segmenti persi min(5, max(1, total/200)) via
+  checkSegmentErrors (oltre → fallisce, il resume tiene i file scaricati);
+  le chiavi/init restano a fallimento duro (indecifrabili senza);
+- VixEdgeFallback: 403/429 ora retryable tra gli edge (e nel probe);
+- percorso Movy: fallimento a metà → fallback automatico a SC standard;
+- SctvActivity.jsDownload: POST_NOTIFICATIONS runtime (API 33+) prima
+  dell'enqueue; alreadyCompleted richiede il master locale esistente;
+- DownloadManager.update: lo StateFlow è SEMPRE aggiornato (il throttling
+  resta solo sulla persistenza su disco ~5s).
+---
+ .../java/com/scviewer/fire/SctvActivity.kt    |  42 +++++++-
+ .../com/scviewer/fire/cast/StreamResolver.kt  |  42 +++++---
+ .../scviewer/fire/download/DownloadManager.kt |  73 ++++++++++---
+ .../scviewer/fire/download/HlsDownloader.kt   | 100 +++++++++++++++---
+ .../scviewer/fire/network/VixEdgeFallback.kt  |  14 ++-
+ app/src/main/res/values/strings.xml           |   3 +
+ 6 files changed, 223 insertions(+), 51 deletions(-)
+
+diff --git a/app/src/main/java/com/scviewer/fire/SctvActivity.kt b/app/src/main/java/com/scviewer/fire/SctvActivity.kt
+index 7c895c7..677096d 100644
+--- a/app/src/main/java/com/scviewer/fire/SctvActivity.kt
++++ b/app/src/main/java/com/scviewer/fire/SctvActivity.kt
+@@ -357,10 +357,25 @@ class SctvActivity : AppCompatActivity() {
+                     "started", "resumed" -> {
+                         // Sessione attiva ma senza media: non aprire il remote.
+                         // Il remote si apre solo dopo castPlay riuscito.
++                        // ANTI-RACE boot receiver custom: pusha PROATTIVAMENTE
++                        // il payload boot — il bootReady del receiver può
++                        // arrivare prima che il sender abbia registrato la
++                        // callback del namespace e venire perso (retry in
++                        // receiver.js = seconda ridondanza sullo stesso race).
++                        scope.launch { pushBootPayload() }
+                     }
+                     "ended" -> {
+                         // Il telecomando si chiude da sé (listener proprio).
+                     }
++                    else -> {
++                        if (event.startsWith("failed:")) {
++                            android.widget.Toast.makeText(
++                                this,
++                                getString(R.string.cast_session_failed, event.substringAfter("failed:")),
++                                android.widget.Toast.LENGTH_LONG
++                            ).show()
++                        }
++                    }
+                 }
+             }
+         }
+@@ -493,9 +508,14 @@ class SctvActivity : AppCompatActivity() {
+             pushError("Nessun dominio catalogo: inseriscilo nelle Impostazioni", req)
+             return
+         }
+-        val alreadyCompleted = DownloadManager.find(
+-            DownloadEntry.idFor(titleId, season, episode)
+-        )?.status == DownloadEntry.STATUS_COMPLETED
++        // D5: COMPLETED NON basta — se i file sono stati cancellati (pulizia
++        // storage) il short-circuit rendeva il bottone download muto per
++        // sempre ("riscarica" impossibile senza passare da elimina). Ora
++        // COMPLETED richiede anche il master locale ESISTENTE.
++        val completedId = DownloadEntry.idFor(titleId, season, episode)
++        val alreadyCompleted =
++            DownloadManager.find(completedId)?.status == DownloadEntry.STATUS_COMPLETED &&
++                DownloadManager.localMaster(completedId) != null
+ 
+         var epId = episodeId
+         var epName = episodeTitle
+@@ -548,6 +568,22 @@ class SctvActivity : AppCompatActivity() {
+             return
+         }
+         val slug = detail?.optString("url")?.substringAfter("-$titleId-", "").orEmpty()
++        // D4 (Android 13+): senza POST_NOTIFICATIONS le notifiche di progresso
++        // del download sono silenziosamente no-op — l'utente non vedeva NIENTE
++        // e credeva che il download non partisse. Richiesta solo qui (quando
++        // serve davvero), prima dell'enqueue.
++        if (android.os.Build.VERSION.SDK_INT >= 33 &&
++            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
++            android.content.pm.PackageManager.PERMISSION_GRANTED
++        ) {
++            runCatching {
++                androidx.core.app.ActivityCompat.requestPermissions(
++                    this,
++                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
++                    4201
++                )
++            }
++        }
+         DownloadManager.enqueue(
+             DownloadManager.Request(
+                 titleId = titleId,
+diff --git a/app/src/main/java/com/scviewer/fire/cast/StreamResolver.kt b/app/src/main/java/com/scviewer/fire/cast/StreamResolver.kt
+index 69a659d..de1a639 100644
+--- a/app/src/main/java/com/scviewer/fire/cast/StreamResolver.kt
++++ b/app/src/main/java/com/scviewer/fire/cast/StreamResolver.kt
+@@ -63,6 +63,12 @@ object StreamResolver {
+      *  ri-risolve comunque per sicurezza). */
+     private const val CACHE_TTL_MS = 30L * 24 * 60 * 60 * 1000
+ 
++    /** Cap per entry SENZA expiry (`expires<=0`): prima erano trattate come
++     *  "mai scadenza" e vivevano 30gg — se l'embed non espone params.expires
++     *  il token può essere di vita BREVE e la cache serviva un master morto
++     *  per un mese (download/cast falliti a loop). 10 minuti di cap. */
++    private const val NO_EXPIRY_TTL_MS = 10L * 60 * 1000
++
+     /** Margine di sicurezza sull'expiry del token (10 min). */
+     private const val EXPIRY_MARGIN_MS = 600_000L
+ 
+@@ -121,7 +127,13 @@ object StreamResolver {
+         val savedAt = entry.optLong("savedAt", 0L)
+         val expiresSec = entry.optLong("expires", 0L)
+         val byTtl = savedAt > 0 && now - savedAt < CACHE_TTL_MS
+-        val byExpiry = expiresSec <= 0 || expiresSec * 1000 - EXPIRY_MARGIN_MS > now
++        val byExpiry = if (expiresSec <= 0) {
++            // Nessuna expiry esposta dal bundle: cap corto (token potenzialmente
++            // breve — vedi NO_EXPIRY_TTL_MS), NON più "mai scadenza".
++            now - savedAt < NO_EXPIRY_TTL_MS
++        } else {
++            expiresSec * 1000 - EXPIRY_MARGIN_MS > now
++        }
+         return byTtl && byExpiry
+     }
+ 
+@@ -288,6 +300,11 @@ object StreamResolver {
+      * creata dentro [host] (container dedicato del layout, INVISIBLE — il
+      * layout/timer JS deve girare) e distrutta appena estratto il valore o
+      * scaduto il timeout. SOLO thread Main.
++     *
++     * [host] può essere NULL (ri-risoluzione da background, DownloadManager):
++     * allora la WebView viene creata col context dell'app e MAI attachata —
++     * window.masterPlaylist è server-rendered inline nell'embed, quindi
++     * emerge comunque (e i timer JS girano anche senza window attaccato).
+      */
+     @SuppressLint("SetJavaScriptEnabled")
+     private suspend fun extractMasterViaWebView(
+@@ -295,15 +312,10 @@ object StreamResolver {
+         embedSrc: String,
+         referer: String
+     ): JSONObject? = withContext(Dispatchers.Main) {
+-        if (host == null) {
+-            Log.w(TAG, "WebView headless: host assente (activity staccata)")
+-            return@withContext null
+-        }
+-
+         val startedAt = System.currentTimeMillis()
+         var web: WebView? = null
+         try {
+-            web = WebView(host.context).apply {
++            web = WebView(host?.context ?: com.scviewer.fire.App.instance).apply {
+                 settings.javaScriptEnabled = true
+                 settings.domStorageEnabled = true
+                 settings.mediaPlaybackRequiresUserGesture = false
+@@ -312,13 +324,15 @@ object StreamResolver {
+                 // l'embed vixcloud si comporta come nel player web.
+                 settings.userAgentString = SCWebViewClient.DESKTOP_UA
+             }
+-            host.addView(
+-                web,
+-                ViewGroup.LayoutParams(
+-                    ViewGroup.LayoutParams.MATCH_PARENT,
+-                    ViewGroup.LayoutParams.MATCH_PARENT
++            if (host != null) {
++                host.addView(
++                    web,
++                    ViewGroup.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        ViewGroup.LayoutParams.MATCH_PARENT
++                    )
+                 )
+-            )
++            }
+             // Referer OBBLIGATORIO (403 senza) — stesso schema PlayerActivity.
+             web.loadUrl(embedSrc, mapOf("Referer" to referer))
+ 
+@@ -334,7 +348,7 @@ object StreamResolver {
+             null
+         } finally {
+             // Smontaggio pulito: about:blank ferma media/JS pendenti, poi
+-            // destroy (la WebView tiene il context dell'activity — mai leak).
++            // destroy (la WebView tiene il context dell'activity/app — mai leak).
+             web?.let {
+                 runCatching { it.loadUrl("about:blank") }
+                 runCatching { (it.parent as? ViewGroup)?.removeView(it) }
+diff --git a/app/src/main/java/com/scviewer/fire/download/DownloadManager.kt b/app/src/main/java/com/scviewer/fire/download/DownloadManager.kt
+index 32df54c..59ba51e 100644
+--- a/app/src/main/java/com/scviewer/fire/download/DownloadManager.kt
++++ b/app/src/main/java/com/scviewer/fire/download/DownloadManager.kt
+@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.launch
+ import okhttp3.OkHttpClient
+ import java.io.File
++import java.io.IOException
+ import java.util.concurrent.TimeUnit
+ 
+ /**
+@@ -67,7 +68,6 @@ object DownloadManager {
+     private var worker: Job? = null
+     private var currentJob: Job? = null
+     @Volatile private var currentId: String? = null
+-    @Volatile private var lastEmit = 0L
+ 
+     @Synchronized
+     fun init(context: Context) {
+@@ -237,13 +237,15 @@ object DownloadManager {
+                     entry.season,
+                     entry.episode
+                 )
+-                val result = downloader.download(
+-                    masterUrl = entry.masterUrl,
+-                    dir = dir,
+-                    maxHeight = SettingsStore.qualityCapHeight(appContext),
+-                    movyRequest = movyReq,
+-                    syncKey = syncKey
+-                )
++                val result = downloadWithFreshMaster(id, entry) { url ->
++                    downloader.download(
++                        masterUrl = url,
++                        dir = dir,
++                        maxHeight = SettingsStore.qualityCapHeight(appContext),
++                        movyRequest = movyReq,
++                        syncKey = syncKey
++                    )
++                }
+                 val size = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                 update(id) {
+                     it.copy(
+@@ -285,9 +287,53 @@ object DownloadManager {
+     }
+ 
+     /**
+-     * Aggiorna una entry ed emette lo stato. Con [throttled] limita le
+-     * emissioni a ~2/s e i salvataggi su disco a ~5s per non stressare
+-     * WebView/JSON durante i segmenti.
++     * Download con ri-risoluzione del master (D1): prima un token morto in
++     * cache ("master: HTTP 403" / "Master HLS senza varianti") abortiva e il
++     * re-tap riusava lo STESSO URL morto per sempre — nessuno invalidava la
++     * cache di StreamResolver. Ora su errore master: invalidate + re-resolve
++     * (WebView headless senza activity, host=null) + UN secondo tentativo.
++     */
++    private suspend fun downloadWithFreshMaster(
++        id: String,
++        entry: DownloadEntry,
++        attempt: suspend (masterUrl: String) -> HlsDownloader.DownloadResult
++    ): HlsDownloader.DownloadResult {
++        return try {
++            attempt(entry.masterUrl)
++        } catch (t: Throwable) {
++            val msg = t.message ?: ""
++            val canceled = t is kotlinx.coroutines.CancellationException ||
++                find(id)?.status == DownloadEntry.STATUS_CANCELED
++            val masterDead = msg.startsWith("master: HTTP") || msg.startsWith("Master HLS")
++            if (canceled || !masterDead) throw t
++            Log.w(TAG, "master morta (${msg}) → invalido cache e ri-risolvo w${entry.titleId}:e${entry.episodeId}")
++            com.scviewer.fire.cast.StreamResolver.invalidate(
++                appContext, entry.titleId, entry.episodeId
++            )
++            val domain = com.scviewer.fire.data.DomainRepository.get(appContext).currentDomain()
++            val fresh = com.scviewer.fire.cast.StreamResolver.resolveMasterUrl(
++                context = appContext,
++                host = null,                       // background: WebView non attachata
++                domain = domain,
++                titleId = entry.titleId,
++                episodeId = entry.episodeId,
++                lang = SettingsStore.getSctvAudioLang(appContext),
++                forceRefresh = true
++            ) ?: throw IOException("master non ri-risolvibile (${msg}): riprova più tardi")
++            update(id) {
++                it.copy(masterUrl = fresh, updatedAt = System.currentTimeMillis())
++            }
++            attempt(fresh)
++        }
++    }
++
++    /**
++     * Aggiorna una entry ed emette lo stato. Il throttling (D6) NON droppa
++     * più gli update in memoria — prima l'emissione veniva SALtata e il file
++     * su disco poteva persistere uno stato non presente in RAM
++     * (segmentsTotal a 0, progress "congelato"). Ora lo StateFlow è sempre
++     * aggiornato (confla da solo, costo nullo) e il throttling resta SOLO
++     * sulla persistenza su disco (~5s).
+      */
+     @Synchronized
+     private fun update(
+@@ -300,10 +346,7 @@ object DownloadManager {
+         val new = transform(old)
+         if (new == old) return
+         val list = _state.value.map { if (it.id == id) new else it }
+-        if (!throttled || now - lastEmit >= 500L) {
+-            _state.value = list
+-            lastEmit = now
+-        }
++        _state.value = list
+         // Il file su disco va aggiornato meno spesso (ma sempre su stato
+         // terminale o cambio di stato).
+         if (!throttled || new.status != old.status || now - lastPersist >= 5_000L) {
+diff --git a/app/src/main/java/com/scviewer/fire/download/HlsDownloader.kt b/app/src/main/java/com/scviewer/fire/download/HlsDownloader.kt
+index c47d7e0..e209490 100644
+--- a/app/src/main/java/com/scviewer/fire/download/HlsDownloader.kt
++++ b/app/src/main/java/com/scviewer/fire/download/HlsDownloader.kt
+@@ -75,16 +75,26 @@ class HlsDownloader(
+         val scBestHeight = scVariants.maxOfOrNull { it.height } ?: 0
+ 
+         // Prova a combinare video 1080p/4K Movy + audio ITA StreamingCommunity.
++        // FALLBACK (D3): se il percorso Movy fallisce DOPO l'inizio (CDN Movy
++        // che rifiuta OkHttp, API che cambia, referer scaduto), PRIMA l'intero
++        // download abortiva anche quando lo stream SC 720p funzionava — ora
++        // l'errore degrada a "Movy non disponibile" e si prosegue con SC.
+         if (movyRequest != null) {
+-            val combined = tryDownloadMovyCombined(
+-                scMasterUrl = masterUrl,
+-                scMasterText = masterText,
+-                scBestHeight = scBestHeight,
+-                movyRequest = movyRequest,
+-                syncKey = syncKey,
+-                dir = dir,
+-                cap = cap
+-            )
++            val combined = try {
++                tryDownloadMovyCombined(
++                    scMasterUrl = masterUrl,
++                    scMasterText = masterText,
++                    scBestHeight = scBestHeight,
++                    movyRequest = movyRequest,
++                    syncKey = syncKey,
++                    dir = dir,
++                    cap = cap
++                )
++            } catch (t: Throwable) {
++                if (t is kotlinx.coroutines.CancellationException || isCanceled() || t.message == "Annullato") throw t
++                Log.w(TAG, "percorso Movy fallito a metà → fallback SC standard", t)
++                null
++            }
+             if (combined != null) return@withContext combined
+         }
+ 
+@@ -146,15 +156,16 @@ class HlsDownloader(
+         )
+         val bytes = AtomicLong(0L)
+         val quality = "${bestMovy.height}p"
++        val segmentErrors = AtomicInteger(0)
+         onProgress(done.get(), total, 0L, quality)
+ 
+         // Init segment / chiavi AES prima dei segmenti.
+         videoPlan.extras.forEach { extra ->
+-            val n = downloadTo(extra.url, File(videoDir, extra.fileName), MOVY_REFERER, useCookies = false, useEdgeFallback = false)
++            val n = downloadSegment(extra.url, File(videoDir, extra.fileName), MOVY_REFERER, useCookies = false, useEdgeFallback = false)
+             if (n > 0) bytes.addAndGet(n)
+         }
+         audioPlan.extras.forEach { extra ->
+-            val n = downloadTo(extra.url, File(audioDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
++            val n = downloadSegment(extra.url, File(audioDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
+             if (n > 0) bytes.addAndGet(n)
+         }
+ 
+@@ -164,7 +175,7 @@ class HlsDownloader(
+                 launch {
+                     semaphore.withPermit {
+                         if (isCanceled()) return@withPermit
+-                        val n = downloadTo(seg.url, File(videoDir, seg.fileName), MOVY_REFERER, useCookies = false, useEdgeFallback = false)
++                        val n = downloadSegment(seg.url, File(videoDir, seg.fileName), MOVY_REFERER, useCookies = false, useEdgeFallback = false, errorSink = segmentErrors, total = total)
+                         if (n > 0) bytes.addAndGet(n)
+                         onProgress(done.incrementAndGet(), total, bytes.get(), quality)
+                     }
+@@ -174,7 +185,7 @@ class HlsDownloader(
+                 launch {
+                     semaphore.withPermit {
+                         if (isCanceled()) return@withPermit
+-                        val n = downloadTo(seg.url, File(audioDir, seg.fileName), referer, useCookies = true, useEdgeFallback = true)
++                        val n = downloadSegment(seg.url, File(audioDir, seg.fileName), referer, useCookies = true, useEdgeFallback = true, errorSink = segmentErrors, total = total)
+                         if (n > 0) bytes.addAndGet(n)
+                         onProgress(done.incrementAndGet(), total, bytes.get(), quality)
+                     }
+@@ -182,6 +193,7 @@ class HlsDownloader(
+             }
+         }
+         if (isCanceled()) throw IOException("Annullato")
++        checkSegmentErrors(segmentErrors.get(), total)
+ 
+         writePlaylist(File(videoDir, "index.m3u8"), videoPlan.lines)
+         writePlaylist(File(audioDir, "index.m3u8"), audioPlan.lines)
+@@ -284,14 +296,15 @@ class HlsDownloader(
+         )
+         val bytes = AtomicLong(0L)
+         val quality = variant.height.takeIf { it > 0 }?.let { "${it}p" } ?: "auto"
++        val segmentErrors = AtomicInteger(0)
+         onProgress(done.get(), total, 0L, quality)
+ 
+         videoPlan.extras.forEach { extra ->
+-            val n = downloadTo(extra.url, File(videoDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
++            val n = downloadSegment(extra.url, File(videoDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
+             if (n > 0) bytes.addAndGet(n)
+         }
+         audioPlan?.extras?.forEach { extra ->
+-            val n = downloadTo(extra.url, File(audioDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
++            val n = downloadSegment(extra.url, File(audioDir, extra.fileName), referer, useCookies = true, useEdgeFallback = true)
+             if (n > 0) bytes.addAndGet(n)
+         }
+ 
+@@ -301,7 +314,7 @@ class HlsDownloader(
+                 launch {
+                     semaphore.withPermit {
+                         if (isCanceled()) return@withPermit
+-                        val n = downloadTo(seg.url, File(targetDir, seg.fileName), referer, useCookies = true, useEdgeFallback = true)
++                        val n = downloadSegment(seg.url, File(targetDir, seg.fileName), referer, useCookies = true, useEdgeFallback = true, errorSink = segmentErrors, total = total)
+                         if (n > 0) bytes.addAndGet(n)
+                         val d = done.incrementAndGet()
+                         onProgress(d, total, bytes.get(), quality)
+@@ -312,6 +325,7 @@ class HlsDownloader(
+             audioPlan?.let { enqueue(audioDir, it.segments) }
+         }
+         if (isCanceled()) throw IOException("Annullato")
++        checkSegmentErrors(segmentErrors.get(), total)
+ 
+         writePlaylist(File(videoDir, "index.m3u8"), videoPlan.lines)
+         if (audioPlan != null) writePlaylist(File(audioDir, "index.m3u8"), audioPlan.lines)
+@@ -451,6 +465,56 @@ class HlsDownloader(
+         }
+     }
+ 
++    /** @return byte scaricati (0 se il file esiste già: resume). */
++    private suspend fun downloadSegment(
++        url: String,
++        target: File,
++        reqReferer: String,
++        useCookies: Boolean,
++        useEdgeFallback: Boolean,
++        errorSink: AtomicInteger? = null,
++        total: Int = 0
++    ): Long {
++        // RETRY con backoff (D2): un solo 403/429/timeout di un segmento prima
++        // ABORTIVA l'intero download — i CDN limitano il traffico OkHttp in
++        // raffica. 4 tentativi (0.6s/2s/5s): il resume mantiene i file già
++        // scaricati, quindi un fallimento definitivo non perde lavoro.
++        var last: Throwable? = null
++        for (attempt in 1..SEGMENT_ATTEMPTS) {
++            if (isCanceled()) throw IOException("Annullato")
++            try {
++                return downloadTo(url, target, reqReferer, useCookies, useEdgeFallback)
++            } catch (t: Throwable) {
++                if (t.message == "Annullato") throw t
++                last = t
++                Log.w(TAG, "download ${target.name} tent. $attempt/$SEGMENT_ATTEMPTS: ${t.message}")
++                if (attempt < SEGMENT_ATTEMPTS) {
++                    kotlinx.coroutines.delay(SEGMENT_BACKOFF_MS[attempt - 1])
++                }
++            }
++        }
++        if (errorSink != null) {
++            // Tolleranza: si prosegue (resume mantiene i file ok) e si decide
++            // alla fine con checkSegmentErrors.
++            errorSink.incrementAndGet()
++            Log.w(TAG, "segmento ${target.name} PERSO dopo $SEGMENT_ATTEMPTS tentativi (${last?.message})")
++            return 0
++        }
++        throw last ?: IOException("download fallito (${target.name})")
++    }
++
++    /** Tolleranza segmenti persi: oltre la soglia il download FALLA (il
++     *  resume mantiene comunque i segmenti scaricati). Una manciata di gap
++     *  in un film da ~600 segmenti è preferibile a ripartire da zero. */
++    private fun checkSegmentErrors(errors: Int, total: Int) {
++        if (errors <= 0) return
++        val tolerance = minOf(5, maxOf(1, total / 200))
++        if (errors > tolerance) {
++            throw IOException("$errors segmenti non scaricabili su $total — riprova (il download riprende dai file salvati)")
++        }
++        Log.w(TAG, "$errors/$total segmenti persi (entro tolleranza $tolerance)")
++    }
++
+     /** @return byte scaricati (0 se il file esiste già: resume). */
+     private fun downloadTo(
+         url: String,
+@@ -546,5 +610,9 @@ class HlsDownloader(
+         private const val UA =
+             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
++
++        /** Retry per segmento (vedi [downloadSegment]). */
++        private const val SEGMENT_ATTEMPTS = 4
++        private val SEGMENT_BACKOFF_MS = longArrayOf(600L, 2000L, 5000L)
+     }
+ }
+diff --git a/app/src/main/java/com/scviewer/fire/network/VixEdgeFallback.kt b/app/src/main/java/com/scviewer/fire/network/VixEdgeFallback.kt
+index 843e3c7..90776f9 100644
+--- a/app/src/main/java/com/scviewer/fire/network/VixEdgeFallback.kt
++++ b/app/src/main/java/com/scviewer/fire/network/VixEdgeFallback.kt
+@@ -120,7 +120,12 @@ object VixEdgeFallback {
+                     return resp
+                 }
+                 lastCode = resp.code
+-                val retryable = resp.code >= 500 || resp.code == 404
++                // Retryable: 5xx, 404, 429 (rate-limit per-edge — un altro edge
++                // serve subito) e 403 (alcuni edge sono bloccati/CF per IP:
++                // un sibling spesso risponde 200). 401 resta non-retryable
++                // (credenziali davvero errate).
++                val retryable = resp.code >= 500 || resp.code == 404 ||
++                    resp.code == 429 || resp.code == 403
+                 if (!retryable || idx == candidates.lastIndex) {
+                     return resp
+                 }
+@@ -175,8 +180,11 @@ object VixEdgeFallback {
+                         }
+                         return runCatching { URI(candidate).host?.lowercase() }.getOrNull()
+                     }
+-                    if (resp.code < 500 && resp.code != 404) {
+-                        // 403/401 ecc.: inutile provare altri edge.
++                    if (resp.code != 429 && resp.code != 403 &&
++                        resp.code < 500 && resp.code != 404
++                    ) {
++                        // 401 ecc.: credenziali errate ovunque — inutile
++                        // provare altri edge (403/429 ora si provano).
+                         return null
+                     }
+                 }
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 35d080b..f3c973c 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -159,5 +159,8 @@
+          GitHub mostrato al primo avvio di ogni nuova versione -->
+     <string name="changelog_title">SC Viewer %s — cosa c\'è di nuovo</string>
+     <string name="changelog_ok">OK</string>
++
++    <!-- Cast: errore visibile a sessione fallita (prima solo logcat) -->
++    <string name="cast_session_failed">Cast: connessione al receiver non riuscita (codice %s). Verifica che TV e telefono siano sulla stessa rete Wi-Fi.</string>
+ </resources>
+ 
+-- 
+2.47.3
+
+From a37c5e13e2fada34f5ef556ab848dce35e916caf Mon Sep 17 00:00:00 2001
+From: SCViewer Dev <dev@scviewer.local>
+Date: Fri, 1 Jan 2027 09:56:50 +0800
+Subject: [PATCH 8/8] release: v1.11.0 (code 33)
+
+Cast e download funzionanti di nuovo (proxy media sul telefono, ri-
+risoluzione master, retry segmenti), desync player/telecomando azzerato
+(resume-seek, comandi coalescati, report posizionali con wall-clock),
+popup whats-new al primo avvio di ogni nuova versione.
+---
+ app/build.gradle.kts | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 17f7738..676b8ef 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -46,8 +46,8 @@ android {
+         applicationId = "com.scviewer.fire"
+         minSdk = 24          // Fire TV Stick Lite / 4K and most sticks still in use
+         targetSdk = 34
+-        versionCode = 32
+-        versionName = "1.10.12"
++        versionCode = 33
++        versionName = "1.11.0"
+ 
+         buildConfigField("String", "POSTHOG_API_KEY", "\"$posthogApiKey\"")
+ 
+-- 
+2.47.3
+

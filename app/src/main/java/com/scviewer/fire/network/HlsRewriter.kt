@@ -223,6 +223,22 @@ object HlsRewriter {
      * il video. Null se Movy non risolve o non batte la master SC.
      */
     private fun combineWithMovy(scMaster: String, scMasterUrl: String, req: MovyResolver.PlaybackRequest): String? {
+        // The player bridge now keeps Movy's muxed audio audible until the
+        // Italian SC track has a verified offset. This makes first-play
+        // correlation possible without ever forcing an unverified zero offset.
+        // A catalogue/device value is applied immediately when available;
+        // otherwise the bridge measures the offset while Movy's own audio is
+        // the safe fallback.
+        if (syncKey.isBlank()) {
+            Log.i(TAG, "Movy skipped: TMDB sync key missing; use standard SC master")
+            return null
+        }
+        val knownOffset = SyncOffsetStore.get(syncKey)
+        Log.i(TAG, if (knownOffset == null) {
+            "Movy enabled for live offset detection: key='$syncKey'"
+        } else {
+            "Movy enabled with offset ${"%.3f".format(knownOffset)}s from ${SyncOffsetStore.sourceFor(syncKey)}"
+        })
         val movy = MovyResolver.resolve(req) ?: return null
         val best = movy.variants
             .filter { it.width > 0 && it.height in 1..maxHeightOverride }
@@ -239,7 +255,7 @@ object HlsRewriter {
         MovyProxy.registerUrl(movy.masterUrl)
         movy.variants.forEach { MovyProxy.registerUrl(it.url) }
         scAudioUrl = audioUri
-        Log.i(TAG, "video ${best.width}x${best.height} da Movy + audio ITA SC (secondo <audio>)")
+        Log.i(TAG, "video ${best.width}x${best.height} da Movy + audio ITA SC (offset verificato=${"%.3f".format(knownOffset)}s)")
         return out.toString()
     }
 

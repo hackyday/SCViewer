@@ -112,10 +112,13 @@ object MovyResolver {
     private fun fetchSeed(tmdbId: Int): String? = runCatching {
         val r = headers(Request.Builder().url("$API/seed?mediaId=$tmdbId")).build()
         client.newCall(r).execute().use { resp ->
-            if (!resp.isSuccessful) return null
+            if (!resp.isSuccessful) {
+                Log.w(TAG, "seed HTTP ${resp.code}")
+                return null
+            }
             JSONObject(resp.body?.string().orEmpty()).optString("seed").takeIf { it.isNotBlank() }
         }
-    }.getOrNull()
+    }.onFailure { Log.w(TAG, "seed failed: ${it.message}") }.getOrNull()
 
     private fun fetchSources(req: PlaybackRequest, seed: String): String? = runCatching {
         val params = ArrayList<Pair<String, String>>().apply {
@@ -142,7 +145,7 @@ object MovyResolver {
             }
             resp.body?.string()?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("{") }
         }
-    }.getOrNull()
+    }.onFailure { Log.w(TAG, "sources failed: ${it.message}") }.getOrNull()
 
     private fun fetchText(url: String): String? = runCatching {
         val r = headers(Request.Builder().url(url)).build()

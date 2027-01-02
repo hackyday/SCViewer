@@ -107,7 +107,46 @@ object TelemetryManager {
         return created
     }
 
-    private fun sendEvent(context: Context, eventName: String) {
+    /**
+     * User-initiated player report. The offset is the value active in the
+     * player at click time (not merely the last value stored on disk).
+     * Returns false only when PostHog is not configured; sending is async.
+     */
+    fun reportAudioOutOfSync(
+        context: Context,
+        titleId: Int,
+        tmdbId: Int,
+        title: String,
+        mediaType: String,
+        season: Int,
+        episode: Int,
+        syncKey: String,
+        offsetUsedSec: Double?,
+        offsetSource: String
+    ): Boolean {
+        if (BuildConfig.POSTHOG_API_KEY.isBlank()) return false
+        val extra = JSONObject().apply {
+            put("report_type", "audio_out_of_sync")
+            put("title_id", titleId)
+            put("tmdb_id", tmdbId)
+            put("title", title)
+            put("media_type", mediaType)
+            put("season", season)
+            put("episode", episode)
+            put("sync_key", syncKey)
+            put("offset_known", offsetUsedSec != null)
+            put("offset_used_sec", offsetUsedSec ?: JSONObject.NULL)
+            put("offset_source", offsetSource)
+        }
+        sendEvent(context.applicationContext, "audio_out_of_sync_report", extra)
+        return true
+    }
+
+    private fun sendEvent(
+        context: Context,
+        eventName: String,
+        extraProperties: JSONObject? = null
+    ) {
         val apiKey = BuildConfig.POSTHOG_API_KEY
         if (apiKey.isBlank()) return
 
@@ -119,6 +158,13 @@ object TelemetryManager {
                     put("device_profile", deviceType)
                     put("app_version", BuildConfig.VERSION_NAME)
                     put("version_code", BuildConfig.VERSION_CODE)
+                    if (extraProperties != null) {
+                        val keys = extraProperties.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            put(key, extraProperties.opt(key))
+                        }
+                    }
                 }
                 val payload = JSONObject().apply {
                     put("api_key", apiKey)

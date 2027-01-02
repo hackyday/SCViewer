@@ -251,44 +251,11 @@ class CursorController(
                 r.startsWith(SENTRY_VALUE_PREFIX) -> {
                     val seen = r.removePrefix(SENTRY_VALUE_PREFIX).toLongOrNull() ?: -1L
                     if (seen >= 0) {
-                        when {
-                            seen > lastTouchSeen -> lastTouchSeen = seen
-                            touchDropped -> {
-                                // Il touch stream non è stato consumato dalla
-                                // view: nessuna chance che arrivi — fallback
-                                // immediato (comportamento originale).
-                                Log.i(TAG, "touch stream dropped -> DOM fallback")
-                                webView.evaluateJavascript(tapScript(lx, ly), null)
-                                lastTouchSeen = seen
-                            }
-                            else -> {
-                                // ANTI-DOPPIO CLICK (lag dispositivo): counter
-                                // non avanzato MA il touch è stato consumato
-                                // dalla view — sotto lag può essere ancora in
-                                // coda nel renderer. Due fasi: si rilegge dopo
-                                // FALLBACK_RECHECK_MS e si scatena il fallback
-                                // SOLO se il counter è fermo. Il vecchio
-                                // fallback immediato sparava il click DUE volte
-                                // (uno dal touch arrivato in ritardo, uno dal
-                                // DOM) → doppia navigazione / doppio click su
-                                // "Guarda".
-                                handler.postDelayed({
-                                    webView.evaluateJavascript(SENTRY_SCRIPT) { res2 ->
-                                        val seen2 = res2?.trim('"', ' ')
-                                            ?.removePrefix(SENTRY_VALUE_PREFIX)
-                                            ?.toLongOrNull() ?: -1L
-                                        if (seen2 in 0..seen) {
-                                            Log.i(TAG, "tap confirmed lost after re-read -> DOM fallback")
-                                            webView.evaluateJavascript(tapScript(lx, ly), null)
-                                            lastTouchSeen = seen
-                                        } else if (seen2 > seen) {
-                                            Log.i(TAG, "tap arrived late -> fallback skipped")
-                                            lastTouchSeen = seen2
-                                        }
-                                    }
-                                }, FALLBACK_RECHECK_MS)
-                            }
+                        if (seen <= lastTouchSeen || touchDropped) {
+                            Log.i(TAG, "tap did not reach the page -> DOM fallback")
+                            webView.evaluateJavascript(tapScript(lx, ly), null)
                         }
+                        lastTouchSeen = seen
                     }
                 }
                 else -> Log.i(TAG, "sentry unreadable -> skipping fallback")
@@ -460,11 +427,6 @@ class CursorController(
         private const val TAP_MS = 80L
         /** Delay before verifying whether the tap reached the page. */
         private const val FALLBACK_MS = 300L
-
-        /** Seconda lettura del counter sentry prima del fallback DOM: dà al
-         *  renderer il tempo di processare un touch ancora in coda sotto lag
-         *  (anti-doppio-click, vedi verifyAndFallback). */
-        private const val FALLBACK_RECHECK_MS = 150L
         /** Sentry replies: "I" = counter was missing and got installed,
          *  "V<n>" = mousedown counter value (see page_inject.js). */
         private const val SENTRY_INSTALLED = "I"

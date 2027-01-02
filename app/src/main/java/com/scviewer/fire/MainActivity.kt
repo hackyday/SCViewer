@@ -145,10 +145,6 @@ class MainActivity : AppCompatActivity(), SCWebViewClient.PageListener {
             runCatching { AdBlocker.get(this@MainActivity).syncFromGitHub() }
         }
         checkForUpdates()
-        // Whats-new: al primo avvio di ogni nuova versione mostra la
-        // descrizione della release GitHub (gate su prefs "scviewer_updates",
-        // condiviso con SctvActivity → nessun doppio popup).
-        com.scviewer.fire.work.ChangelogManager.maybeShow(this)
     }
 
     // -- Updates --------------------------------------------------------------
@@ -492,7 +488,7 @@ class MainActivity : AppCompatActivity(), SCWebViewClient.PageListener {
                 onAdBlockHit = { host -> adBlocker.addRuntime(host) },
                 onVideoState = { active -> runOnUiThread { onVideoStateChanged(active) } },
                 onPageInfo = { json -> runOnUiThread { onPageInfoChanged(json) } },
-                onProgress = { pos, dur, _ -> runOnUiThread { onVideoProgress(pos, dur) } },
+                onProgress = { pos, dur -> runOnUiThread { onVideoProgress(pos, dur) } },
                 onPosterFound = { tid, url -> runOnUiThread { PosterCache.put(this@MainActivity, tid, url) } },
                 onCloudflareBlock = { runOnUiThread { recoverFromBlock("JS block page") } },
                 onPlayClicked = { tid ->

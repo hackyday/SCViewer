@@ -38,7 +38,7 @@ object AudioSyncMatcher {
     private const val MAX_DECODE_SEC = 32.0
     private const val MAX_WINDOW_BINS = 1250 // 25s
     private const val MAX_LAG_BINS = 400     // ±8s
-    private const val MIN_SCORE = 0.45
+    private const val MIN_SCORE = 0.55
 
     data class SyncResult(val offsetSec: Double, val score: Double)
 

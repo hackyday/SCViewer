@@ -86,11 +86,7 @@
       var now = Date.now();
       if (!force && now - lastProgressAt < 10000) return;
       lastProgressAt = now;
-      // Terzo argomento = wall-clock della GENERAZIONE del report: il nativo
-      // lo usa per scartare i report STALE generati PRIMA di un seek
-      // (arrivano dopo il seek per lag e riportavano la posizione vecchia —
-      // "torna indietro" nel salvataggio progresso).
-      AndroidJs.onProgress(Math.round(v.currentTime), Math.round(v.duration), now);
+      AndroidJs.onProgress(Math.round(v.currentTime), Math.round(v.duration));
     } catch (e) { /* no-op */ }
   }
   setInterval(function () { maybeReportProgress(false); }, 2000);
@@ -101,13 +97,6 @@
   // player iframe never fight over one request.
   setInterval(function () {
     try {
-      // Possesso comandi (anti-desync): se QUESTO frame è il top E contiene
-      // un iframe, NON consumare — il comando non è stato preso (takeCommand
-      // consuma!) e tocca all'iframe (il player legacy vive lì). Un video
-      // lungo/ampio nel main frame (preview/trailer) ruberebbe i comandi
-      // pensati per il player nell'iframe. Il top senza iframe (direct mode:
-      // embed vixcloud COME main frame) continua a consumare come prima.
-      if (window === window.top && document.querySelector('iframe')) return;
       var v = activeVideo();
       if (!v) return;
       var cmd = AndroidJs.takeCommand();
@@ -121,16 +110,13 @@
       } else if (cmd === 'pause') {
         if (!v.paused) v.pause();
       } else if (cmd === 'play') {
-        // Sempre: sotto lag lo stato `paused` lato JS può essere stale —
-        // un play() ridondante su video già in play è innocuo, filtrare
-        // su stato stale PERDEVa la pressione.
-        var pp = v.play();
-        if (pp && pp.catch) pp.catch(function () { /* autoplay refusal */ });
+        if (v.paused) {
+          var pp = v.play();
+          if (pp && pp.catch) pp.catch(function () { /* autoplay refusal */ });
+        }
       } else if (cmd === 'skip-intro') {
-        // Solo nei primi 60s E solo se serve VERAMENTE andare avanti:
-        // consumato in ritardo (lag), un seek a 30s da 45s sarebbe un
-        // REWIND percepito come desync — in quel caso il comando si scarta.
-        if (v.currentTime < 60 && 30 > v.currentTime) {
+        // Solo se siamo nei primi 60 s: evita rewind da posizione avanzata.
+        if (v.currentTime < 60) {
           try { v.currentTime = Math.min(v.duration || 1e9, 30); } catch (e) { /* no-op */ }
         }
       } else if (cmd.indexOf('seek-to:') === 0) {

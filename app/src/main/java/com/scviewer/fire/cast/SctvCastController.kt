@@ -35,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
@@ -116,7 +117,11 @@ class SctvCastController private constructor(private val appCtx: Context) {
         val nextEpisodeNumber: Int,
         val profileId: String,
         val startPositionSec: Int,
-        val lang: String
+        val lang: String,
+        /** Metadati per il cast misto Movy (video 1080p/4K) + audio ITA SC. */
+        val tmdbId: Int = 0,
+        val imdbId: String = "",
+        val year: Int = 0
     ) {
         /** "S1E2 · Titolo puntata" per il telecomando (film: vuoto). */
         fun episodeLabel(): String =
@@ -158,26 +163,14 @@ class SctvCastController private constructor(private val appCtx: Context) {
             pushSnapshot()
         }
 
-        /** Callback tenuta in CAMPO: teardown la DE-registra. Prima veniva
-         *  registrata una Callback NUOVA a ogni load e mai rimossa — una per
-         *  riproduzione si accumulava per la vita dell'app (pushSnapshot
-         *  duplicati e churn). */
-        private val statusCallback = object : RemoteMediaClient.Callback() {
-            override fun onStatusUpdated() = pushSnapshot()
-            override fun onMetadataUpdated() = pushSnapshot()
-        }
-
-        /** Floor dopo un seek: approximateStreamPosition si RESETTA fino al
-         *  prossimo MediaStatus — il doppio ±10 veloce calcolava il target
-         *  DALLO STESSO punto e il secondo seek annullava il primo (desync).
-         *  Finché lo status reale non riprende (o dopo 5s di grazia) la
-         *  posizione riportata non scende sotto il target dell'ultimo seek. */
-        @Volatile private var seekFloorSec = -1
-        @Volatile private var seekFloorAtMs = 0L
-
         init {
             runCatching { client.addProgressListener(progressListener, 1000L) }
-            runCatching { client.registerCallback(statusCallback) }
+            runCatching {
+                client.registerCallback(object : RemoteMediaClient.Callback() {
+                    override fun onStatusUpdated() = pushSnapshot()
+                    override fun onMetadataUpdated() = pushSnapshot()
+                })
+            }
         }
 
         override fun isFake(): Boolean = false
@@ -189,15 +182,8 @@ class SctvCastController private constructor(private val appCtx: Context) {
             MediaStatus.PLAYER_STATE_BUFFERING -> "buffering"
             else -> "idle"
         }
-        override fun positionSec(): Int {
-            val approx = (client.approximateStreamPosition / 1000L).toInt().coerceAtLeast(0)
-            val statusPos = ((client.mediaStatus?.streamPosition ?: 0L) / 1000L).toInt().coerceAtLeast(0)
-            val base = maxOf(approx, statusPos)
-            val floor = seekFloorSec
-            return if (floor > base &&
-                android.os.SystemClock.elapsedRealtime() - seekFloorAtMs < 5000L
-            ) floor else base
-        }
+        override fun positionSec(): Int =
+            (client.approximateStreamPosition / 1000L).toInt().coerceAtLeast(0)
         override fun durationSec(): Int =
             (client.streamDuration / 1000L).toInt().coerceAtLeast(0)
         override fun hasTextTracks(): Boolean =
@@ -212,15 +198,10 @@ class SctvCastController private constructor(private val appCtx: Context) {
 
         override fun play() = runCatching { client.play() }.let { }
         override fun pause() = runCatching { client.pause() }.let { }
-        override fun seekTo(sec: Int) {
-            seekFloorSec = sec
-            seekFloorAtMs = android.os.SystemClock.elapsedRealtime()
-            runCatching { client.seek(sec * 1000L) }.let { }
-        }
+        override fun seekTo(sec: Int) = runCatching { client.seek(sec * 1000L) }.let { }
 
         override fun teardown() {
             runCatching { client.removeProgressListener(progressListener) }
-            runCatching { client.unregisterCallback(statusCallback) }
         }
     }
 
@@ -310,28 +291,14 @@ class SctvCastController private constructor(private val appCtx: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    /** Tick 1s: avanza il player finto, push snapshot, salvataggi.
-     *  AUTO-STOP: senza player, senza sessione reale e senza fake non c'è
-     *  nulla da pollare — prima girava PER SEMRE (churn di rete/log e
-     *  detectLoadFailure mai a riposo). attach()/castPlay() lo riavviano. */
+    /** Tick 1s: avanza il player finto, push snapshot, salvataggi. */
     private val tickRunnable = object : Runnable {
         override fun run() {
             tick()
-            if (currentPlayer == null && !isRealSessionActive() && !fakeActive) {
-                tickStarted = false
-                return
-            }
             mainHandler.postDelayed(this, 1000L)
         }
     }
     private var tickStarted = false
-
-    private fun ensureTick() {
-        if (!tickStarted) {
-            tickStarted = true
-            mainHandler.post(tickRunnable)
-        }
-    }
 
     // -- Snapshot ----------------------------------------------------------------
 
@@ -431,7 +398,10 @@ class SctvCastController private constructor(private val appCtx: Context) {
         host = newHost
         ensureCastContext()
         registerSessionListener()
-        ensureTick()
+        if (!tickStarted) {
+            tickStarted = true
+            mainHandler.post(tickRunnable)
+        }
     }
 
     /** Detach da SctvActivity.onDestroy. */
@@ -495,10 +465,6 @@ class SctvCastController private constructor(private val appCtx: Context) {
         }
         override fun onSessionStartFailed(session: CastSession, error: Int) {
             Log.w(TAG, "Cast session start failed: $error")
-            // Errore VISIBILE: prima l'utente vedeva solo "il cast non funziona"
-            // senza alcun segnale (il codice dice receiver non registrato/
-            // non raggiungibile, rete diversa, GMS vecchio...).
-            sessionUiListener?.invoke("failed:$error")
         }
         override fun onSessionResuming(session: CastSession, sessionId: String) {}
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
@@ -570,17 +536,12 @@ class SctvCastController private constructor(private val appCtx: Context) {
      * (StreamResolver fa IO + WebView headless): chiamare da un scope Main.
      * true = load inviato; false = risoluzione/sessione fallita (il chiamante
      * segnala l'errore in UI).
-     *
-     * [isRetry]: chiamata da detectLoadFailure dopo un load ERROR — NON deve
-     * resettare loadRetryTried, altrimenti ogni fallimento ri-armava il retry
-     * e la catena "ERROR → re-resolve → load → ERROR" girava IN LOOP (il
-     * singolo shot diventava infinito, con il tick 1s a pilotarlo).
      */
-    suspend fun castPlay(meta: CastMeta, forceRefresh: Boolean = false, isRetry: Boolean = false): Boolean {
+    suspend fun castPlay(meta: CastMeta, forceRefresh: Boolean = false): Boolean {
         currentLang = meta.lang
         // -- Percorso FINTO (debug): nessuna rete, stub in memoria -----------
         if (fakeActive && !isRealSessionActive()) {
-            if (!isRetry) loadRetryTried = false
+            loadRetryTried = false
             currentPlayer?.teardown()
             currentPlayer = FakePlayer(FAKE_DURATION_SEC)
             currentMeta = meta
@@ -613,19 +574,24 @@ class SctvCastController private constructor(private val appCtx: Context) {
             Log.w(TAG, "castPlay: master non risolvibile per ${meta.watchPath}")
             return false
         }
-
-        // -- C2 (cast proxy): il Chromecast NON usa il DoH del telefono e
-        //    alcuni edge vogliono i cookie della sessione — in Italia il DNS
-        //    del router può dirottare i domini vixcloud (blocco AGCOM) e il
-        //    receiver finiva idle/ERROR senza spiegazioni. Il receiver ora
-        //    scarica TUTTO DAL TELEFONO (proxy 0.0.0.0: fetch upstream con
-        //    DoH + cookie + UA desktop, playlist riscritte, CORS aggiunto).
-        //    Fallback: se il proxy non parte, URL diretto (comportamento vecchio).
-        val servedUrl = com.scviewer.fire.network.CastMediaProxy.proxied(
-            appCtx,
-            masterUrl,
-            currentDomain().trimEnd('/') + "/"
-        ) ?: masterUrl
+        // Cast misto: video 1080p/4K da Movy + audio ITA SC con l'offset intro
+        // già verificato, serviti in streaming dal proxy locale. Se non
+        // disponibile (offset assente, positivo/instabile, nessuna variante
+        // Movy migliore) si usa lo stream SC standard, sempre via proxy.
+        val referer = currentDomain().trimEnd('/') + "/"
+        // Cast misto Movy+SC disabilitato: il Default Media Receiver non
+        // gestisce in modo affidabile video fMP4 + traccia audio esterna
+        // allineata con offset (verificato su Chromecast: si blocca in
+        // buffering). Il cast resta sullo stream SC, sincrono e stabile.
+        val movyCastUrl: String? = null
+        val castUrl = movyCastUrl ?: runCatching {
+            com.scviewer.fire.network.CastMediaProxy.proxied(appCtx, masterUrl, referer)
+        }.getOrNull() ?: masterUrl
+        Log.i(
+            TAG,
+            "castPlay: url receiver=${castUrl.take(64)} " +
+                "(proxied=${castUrl != masterUrl}, movy=${movyCastUrl != null})"
+        )
 
         // -- MediaInfo ---------------------------------------------------------
         val metadata = MediaMetadata(
@@ -639,17 +605,14 @@ class SctvCastController private constructor(private val appCtx: Context) {
                 runCatching { addImage(WebImage(android.net.Uri.parse(meta.poster))) }
             }
         }
-        val mediaInfo = MediaInfo.Builder(servedUrl)
-            .setContentType("application/vnd.apple.mpegurl")
+        val mediaInfo = MediaInfo.Builder(castUrl)
+            .setContentType("application/x-mpegURL")
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
             .setMetadata(metadata)
             .setCustomData(meta.toCustomData())
             .build()
 
-        // Il retry NON ri-arma il flag: vedi doc [isRetry] — senza questo,
-        // ogni load ERROR ri-generava un nuovo ciclo di re-resolve + load
-        // a loop infinito.
-        if (!isRetry) loadRetryTried = false
+        loadRetryTried = false
         currentPlayer?.teardown()
         currentPlayer = RealPlayer(client)
         currentMeta = meta
@@ -660,7 +623,7 @@ class SctvCastController private constructor(private val appCtx: Context) {
             // (startPositionSec = resume di ProgressStore, schema PlayerActivity).
             client.load(mediaInfo, true, meta.startPositionSec.coerceAtLeast(0) * 1000L)
             Log.i(TAG, "loadItem → ${meta.title} (${meta.episodeLabel()}) " +
-                "start=${meta.startPositionSec}s served=${servedUrl.substringBefore('&')}")
+                "start=${meta.startPositionSec}s master=${masterUrl.substringBefore('&')}")
             pushSnapshot()
             true
         }.onFailure {
@@ -669,6 +632,96 @@ class SctvCastController private constructor(private val appCtx: Context) {
             currentPlayer = null
         }.getOrDefault(false)
     }
+
+    /** Client per leggere la master SC (fallback/confronto qualità). */
+    private val castHttp by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .dns(com.scviewer.fire.network.LocalDohProxy.dns)
+            .addNetworkInterceptor(com.scviewer.fire.network.WebViewCookieInterceptor)
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    /**
+     * Prepara la sessione di cast "misto" (video Movy + audio SC) se:
+     *  - l'impostazione Movy è attiva e il titolo ha un tmdbId;
+     *  - esiste un offset intro verificato (catalogo o misurato in device) e
+     *    non è positivo (gli offset positivi richiederebbero di tagliare
+     *    l'audio: per quelli si resta sulla master SC);
+     *  - Movy offre una variante migliore della master SC.
+     * Restituisce l'URL del proxy o null (→ il chiamante usa lo stream SC).
+     */
+    private fun movyCastUrl(scMasterUrl: String, meta: CastMeta, referer: String): String? {
+        val enabled = com.scviewer.fire.data.SettingsStore.getMovyFhdEnabled(appCtx)
+        Log.i(TAG, "movyCastUrl: enabled=$enabled tmdb=${meta.tmdbId} title='${meta.title}' type=${meta.type} s=${meta.season} e=${meta.episode}")
+        if (!enabled) return null
+        if (meta.tmdbId <= 0) return null
+        val syncKey = com.scviewer.fire.network.SyncOffsetStore.keyFor(
+            meta.tmdbId, meta.type == "tv", meta.season, meta.episode
+        )
+        val offset = com.scviewer.fire.network.SyncOffsetStore.get(syncKey, appCtx) ?: run {
+            Log.i(TAG, "cast misto skipped: nessun offset verificato per '$syncKey'")
+            return null
+        }
+        if (offset > 0.05 || offset < -8.0) {
+            Log.i(TAG, "cast misto skipped: offset ${"%.3f".format(offset)}s non supportato")
+            return null
+        }
+        val movy = runCatching {
+            com.scviewer.fire.network.MovyResolver.resolve(
+                com.scviewer.fire.network.MovyResolver.PlaybackRequest(
+                    tmdbId = meta.tmdbId,
+                    title = meta.title,
+                    year = meta.year,
+                    imdbId = meta.imdbId,
+                    isTv = meta.type == "tv",
+                    season = meta.season,
+                    episode = meta.episode
+                )
+            )
+        }.getOrNull() ?: run {
+            Log.i(TAG, "cast misto: Movy non risolve")
+            return null
+        }
+        val cap = com.scviewer.fire.network.HlsRewriter.maxHeightOverride
+        val best = movy.variants
+            .filter { it.width > 0 && it.height in 1..cap }
+            .maxByOrNull { it.height } ?: run {
+            Log.i(TAG, "cast misto: nessuna variante Movy <= ${cap}p")
+            return null
+        }
+        val scMaster = fetchText(scMasterUrl, referer) ?: run {
+            Log.i(TAG, "cast misto: master SC non leggibile")
+            return null
+        }
+        val scHeight = Regex("RESOLUTION=(\\d+)x(\\d+)")
+            .findAll(scMaster.lines().filter { it.startsWith("#EXT-X-STREAM-INF:") }.joinToString(" "))
+            .mapNotNull { it.groupValues.getOrNull(2)?.toIntOrNull() }
+            .maxOrNull() ?: 0
+        Log.i(TAG, "cast misto: Movy ${best.height}p vs SC ${scHeight}p, offset=${"%.3f".format(offset)}s")
+        if (best.height <= scHeight) {
+            Log.i(TAG, "cast misto skipped: Movy ${best.height}p non batte SC ${scHeight}p")
+            return null
+        }
+        val rawAudio = com.scviewer.fire.network.HlsRewriter.pickItalianAudioUri(scMaster) ?: run {
+            Log.i(TAG, "cast misto: audio ITA assente nella master SC")
+            return null
+        }
+        val audioUrl = runCatching {
+            java.net.URI(scMasterUrl).resolve(rawAudio).toString()
+        }.getOrDefault(rawAudio)
+        val attr = best.attrLine
+            .replace(Regex(",?\\s*SUBTITLES=\"[^\"]*\""), "")
+            .replace(Regex(",?\\s*AUDIO=\"[^\"]*\""), "") + ",AUDIO=\"audio\""
+        return com.scviewer.fire.network.CastMediaProxy.proxiedCombined(
+            appCtx, referer, scMasterUrl, audioUrl, best.url, attr, offset
+        )
+    }
+
+    private fun fetchText(url: String, referer: String): String? =
+        StreamResolver.fetchText(url, referer)
 
     /** episodeId dal watchPath (?e=) — la resolve deve puntare la puntata ESATTA. */
     private fun episodeIdOf(meta: CastMeta): Int =
@@ -1006,8 +1059,6 @@ class SctvCastController private constructor(private val appCtx: Context) {
             meta.titleId,
             if (meta.type == "tv") episodeIdOf(meta) else 0
         )
-        // isRetry=true: NON resetta loadRetryTried (qui è già true) — il
-        // retry resta single-shot anche se il secondo load fallisce.
-        scope.launch { castPlay(meta, forceRefresh = true, isRetry = true) }
+        scope.launch { castPlay(meta, forceRefresh = true) }
     }
 }

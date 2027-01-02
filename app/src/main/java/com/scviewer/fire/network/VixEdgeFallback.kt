@@ -120,12 +120,7 @@ object VixEdgeFallback {
                     return resp
                 }
                 lastCode = resp.code
-                // Retryable: 5xx, 404, 429 (rate-limit per-edge — un altro edge
-                // serve subito) e 403 (alcuni edge sono bloccati/CF per IP:
-                // un sibling spesso risponde 200). 401 resta non-retryable
-                // (credenziali davvero errate).
-                val retryable = resp.code >= 500 || resp.code == 404 ||
-                    resp.code == 429 || resp.code == 403
+                val retryable = resp.code >= 500 || resp.code == 404
                 if (!retryable || idx == candidates.lastIndex) {
                     return resp
                 }
@@ -180,11 +175,8 @@ object VixEdgeFallback {
                         }
                         return runCatching { URI(candidate).host?.lowercase() }.getOrNull()
                     }
-                    if (resp.code != 429 && resp.code != 403 &&
-                        resp.code < 500 && resp.code != 404
-                    ) {
-                        // 401 ecc.: credenziali errate ovunque — inutile
-                        // provare altri edge (403/429 ora si provano).
+                    if (resp.code < 500 && resp.code != 404) {
+                        // 403/401 ecc.: inutile provare altri edge.
                         return null
                     }
                 }

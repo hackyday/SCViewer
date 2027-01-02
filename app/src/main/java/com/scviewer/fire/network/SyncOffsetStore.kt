@@ -32,10 +32,24 @@ object SyncOffsetStore {
     fun get(key: String, context: Context? = appContext): Double? {
         if (key.isBlank()) return null
         val ctx = context?.applicationContext ?: return null
+        // Published catalogue is authoritative; device-learned values are fallback.
+        AudioOffsetCatalog.get(key)?.let { return it }
+        return getLocal(key, ctx)
+    }
+
+    fun getLocal(key: String, context: Context? = appContext): Double? {
+        if (key.isBlank()) return null
+        val ctx = context?.applicationContext ?: return null
         val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(key, null) ?: return null
         val v = raw.toDoubleOrNull() ?: return null
         return if (v.isFinite() && abs(v) <= MAX_OFFSET_SEC) v else null
+    }
+
+    fun sourceFor(key: String): String = when {
+        AudioOffsetCatalog.has(key) -> "remote_catalog"
+        getLocal(key) != null -> "device_cache"
+        else -> "unknown"
     }
 
     fun put(key: String, offsetSec: Double, context: Context? = appContext) {

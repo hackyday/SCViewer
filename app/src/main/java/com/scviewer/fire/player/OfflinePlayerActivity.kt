@@ -212,7 +212,10 @@ class OfflinePlayerActivity : Activity() {
      *   usa SOLO la traccia video da `video/index.m3u8` (scartando l'audio
      *   inglese muxato nel fMP4 Movy tramite [FilteringMediaSource]) e la
      *   traccia audio ITA da `audio/index.m3u8`, allineate con l'offset
-     *   calcolato via [ClippingMediaSource] + [MergingMediaSource].
+     *   calcolato via [ClippingMediaSource] + [MergingMediaSource]. Se il
+     *   punteggio non certifica l'allineamento (vecchi download o match fallito),
+     *   riproduce il video Movy con la sua traccia muxata invece di unire audio
+     *   italiano potenzialmente fuori sync.
      * - Per i download SC standard legge `master.m3u8` direttamente.
      */
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -230,11 +233,16 @@ class OfflinePlayerActivity : Activity() {
         if (dir != null && mode == AudioSyncMatcher.MODE_MOVY_SC) {
             val videoPlaylist = File(dir, "video/index.m3u8")
             val audioPlaylist = File(dir, "audio/index.m3u8")
-            if (videoPlaylist.exists() && audioPlaylist.exists()) {
+            if (videoPlaylist.exists() && videoPlaylist.length() > 0) {
                 val videoItem = MediaItem.Builder()
                     .setUri(Uri.fromFile(videoPlaylist))
                     .setMediaMetadata(metadata)
                     .build()
+                val syncScore = syncMeta?.score ?: 0.0
+                if (!audioPlaylist.exists() || audioPlaylist.length() <= 0 || syncScore < 0.55) {
+                    Log.w(TAG, "offline Movy+SC senza offset affidabile (score=$syncScore): uso audio muxato")
+                    return hlsFactory.createMediaSource(videoItem)
+                }
                 val audioItem = MediaItem.Builder()
                     .setUri(Uri.fromFile(audioPlaylist))
                     .build()
@@ -260,7 +268,7 @@ class OfflinePlayerActivity : Activity() {
                         alignedAudio = audioOnly
                     }
                 }
-                Log.i(TAG, "offline Movy+SC: offset=${"%.3f".format(offsetSec)}s (offsetUs=$offsetUs)")
+                Log.i(TAG, "offline Movy+SC: offset=${"%.3f".format(offsetSec)}s score=$syncScore (offsetUs=$offsetUs)")
                 return MergingMediaSource(true, true, alignedVideo, alignedAudio)
             }
         }

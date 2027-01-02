@@ -22,7 +22,7 @@ class JsInterface(
     private val onAdBlockHit: (String) -> Unit,
     private val onVideoState: (Boolean) -> Unit,
     private val onPageInfo: (String) -> Unit,
-    private val onProgress: (Int, Int, Long) -> Unit,
+    private val onProgress: (Int, Int) -> Unit,
     /** Poster recuperato dal JS per un titolo (dalla sua pagina titolo)
      *  quando la pagina corrente (watch) non lo espone. */
     private val onPosterFound: (Int, String) -> Unit,
@@ -38,7 +38,9 @@ class JsInterface(
      *  ({t:'ready'|'time'|'state'|'complete'|'error', ...}). Solo
      *  PlayerActivity in direct mode registra player_bridge.js — per gli
      *  altri chiamanti (MainActivity) resta il default no-op. */
-    private val onPlayerEvent: (String) -> Unit = { _ -> }
+    private val onPlayerEvent: (String) -> Unit = { _ -> },
+    /** Active audio offset changed/loaded in the in-page player. */
+    private val onSyncOffsetChanged: (String, Double, String) -> Unit = { _, _, _ -> }
 ) {
 
     private data class Cmd(val text: String, val atMs: Long, val ttlMs: Long)
@@ -73,14 +75,10 @@ class JsInterface(
     }
 
     /** Called by the video agent every ~10 s while a film plays (and once on
-     *  pause): position and duration in seconds of the active video.
-     *  [reportAtMs] = wall-clock della GENERAZIONE del report: il nativo
-     *  scarta i report generati prima dell'ultimo seek (stale per lag). */
+     *  pause): position and duration in seconds of the active video. */
     @JavascriptInterface
-    fun onProgress(positionSec: Int, durationSec: Int, reportAtMs: Long) {
-        if (durationSec > 0 && positionSec >= 0) {
-            onProgress.invoke(positionSec, durationSec, reportAtMs)
-        }
+    fun onProgress(positionSec: Int, durationSec: Int) {
+        if (durationSec > 0 && positionSec >= 0) onProgress.invoke(positionSec, durationSec)
     }
 
     /** Called by page_inject.js when the loaded main frame looks like an
@@ -125,6 +123,19 @@ class JsInterface(
     @JavascriptInterface
     fun saveSyncOffset(key: String, offsetSec: Double) {
         com.scviewer.fire.network.SyncOffsetStore.put(key, offsetSec)
+    }
+
+    /** Source-aware active value for the native player report menu. */
+    @JavascriptInterface
+    fun getSyncOffsetSource(key: String): String =
+        com.scviewer.fire.network.SyncOffsetStore.sourceFor(key)
+
+    /** JS calls this whenever the offset actually in use is loaded or recalculated. */
+    @JavascriptInterface
+    fun setActiveSyncOffset(key: String, offsetSec: Double, source: String) {
+        if (key.isNotBlank() && offsetSec.isFinite() && kotlin.math.abs(offsetSec) <= 15.0) {
+            onSyncOffsetChanged.invoke(key, offsetSec, source.take(40))
+        }
     }
 
     /** Called by page_inject.js on every "Guarda" click: the page blocks its
@@ -179,33 +190,12 @@ class JsInterface(
     }
 
     private fun enqueue(text: String, ttlMs: Long) {
-        // Coalescing anti-desync: sotto lag del dispositivo l'agent consuma la
-        // coda più lentamente e i comandi si accodano — DUE "toggle-play" in
-        // fila si annullano a vicenda (net-zero: l'icona mostra un cambiamento
-        // che il video non ha fatto) e due seek consecutivi eseguirebbero il
-        // vecchio DOPO il nuovo. L'INTENZIONE PIÙ RECENTE vince: prima di
-        // accodare si rimuove l'equivalente pendente dello stesso intento.
-        cmdQueue.removeAll { sameIntent(it.text, text) }
         if (cmdQueue.size > 8) cmdQueue.clear()
         cmdQueue.add(Cmd(text, System.currentTimeMillis(), ttlMs))
     }
 
-    /** TRUE quando due comandi portano lo stesso intento utente e il più
-     *  nuovo deve sostituire il più vecchio (toggle/play/pause sono la
-     *  stessa famiglia: l'ultimo comando di riproduzione vince). */
-    private fun sameIntent(a: String, b: String): Boolean {
-        val playbackCmds = setOf("toggle-play", "play", "pause")
-        if (a in playbackCmds && b in playbackCmds) return true
-        if (a.startsWith("seek-to:") && b.startsWith("seek-to:")) return true
-        return a == b && a == "skip-intro"
-    }
-
     companion object {
-        // 3000ms: sotto lag del dispositivo (GC, WebView occupato) la pressione
-        // del telecomando restava in coda oltre i 1500ms vecchi e veniva
-        // SCARTATA dal TTL → il tasto sembrava "non funzionare" (e un ri-premere
-        // produceva doppio toggle). 3s copre i picchi di lag tipici.
-        private const val TOGGLE_TTL_MS = 3000L
+        private const val TOGGLE_TTL_MS = 1500L
         private const val SEEK_TTL_MS = 12_000L
     }
 }

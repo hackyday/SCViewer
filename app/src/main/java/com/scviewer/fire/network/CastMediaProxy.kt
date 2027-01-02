@@ -20,6 +20,9 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * CastMediaProxy (C2 — fix "il cast non funziona"): mini HTTP server sul
@@ -63,9 +66,30 @@ object CastMediaProxy {
     private const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-    private class Session(val upstreamUrl: String, val referer: String, val createdAt: Long)
+    private class Session(
+        val upstreamUrl: String,
+        val referer: String,
+        val createdAt: Long,
+        /** Modalità "video Movy + audio ITA SC" (cast sincronizzato). */
+        val combined: Boolean = false,
+        val movyVariantUrl: String = "",
+        val movyAttrLine: String = "",
+        val audioPlaylistUrl: String = "",
+        /** Offset (secondi): SC_time = Movy_time + offset. I segmenti audio
+         *  vengono decifrati e il loro PTS traslato di -offset. */
+        val offsetSec: Double = 0.0,
+        val cacheDir: String = ""
+    )
+
+    /** Materiale per decifrare/traslare l'audio SC della sessione mista. */
+    private class AudioShift(val key: ByteArray, val iv: ByteArray, val shiftSamples: Long)
 
     private val sessions = ConcurrentHashMap<String, Session>()
+    private val audioShifts = ConcurrentHashMap<String, AudioShift>()
+    private val audioSeq = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+    private val videoInits = ConcurrentHashMap<String, ByteArray>()
+    private val silenceFrags = ConcurrentHashMap<String, ByteArray>()
+    private val headOnly = ThreadLocal.withInitial { false }
     private val lastRequestAt = AtomicLong(0L)
 
     @Volatile private var serverSocket: ServerSocket? = null
@@ -165,6 +189,9 @@ object CastMediaProxy {
             runCatching { serverSocket?.close() }
             serverSocket = null
             sessions.clear()
+            audioShifts.clear()
+            videoInits.clear()
+            silenceFrags.clear()
             Log.i(TAG, "cast proxy fermato")
         }
     }
@@ -182,6 +209,48 @@ object CastMediaProxy {
         lastRequestAt.set(System.currentTimeMillis())
         val url = "http://$lanIp:$port/c/$sid/m"
         Log.i(TAG, "master servito via proxy: $url  (upstream=${upstreamUrl.substringBefore("token=")}…)")
+        return url
+    }
+
+    /**
+     * Sessione "mista" per il cast sincronizzato: video 1080p/4K dalla
+     * variante Movy ([movyVariantUrl]) + audio italiano SC
+     * ([audioPlaylistUrl]), con l'offset intro già calcolato. Il proxy
+     * compone la master e trasla nel volo il PTS dei segmenti audio
+     * (decifrati) di -offset, così il Chromecast li riproduce allineati.
+     * Tutto in streaming: nessun download del titolo.
+     */
+    fun proxiedCombined(
+        context: Context,
+        referer: String,
+        scMasterUrl: String,
+        scAudioPlaylistUrl: String,
+        movyVariantUrl: String,
+        movyAttrLine: String,
+        offsetSec: Double
+    ): String? {
+        if (scMasterUrl.isBlank() || scAudioPlaylistUrl.isBlank() || movyVariantUrl.isBlank()) return null
+        if (!offsetSec.isFinite() || kotlin.math.abs(offsetSec) > 8.0) return null
+        if (!start()) return null
+        val sid = newSessionId()
+        sessions[sid] = Session(
+            upstreamUrl = scMasterUrl,
+            referer = referer,
+            createdAt = System.currentTimeMillis(),
+            combined = true,
+            movyVariantUrl = movyVariantUrl,
+            movyAttrLine = movyAttrLine,
+            audioPlaylistUrl = scAudioPlaylistUrl,
+            offsetSec = offsetSec,
+            cacheDir = context.applicationContext.cacheDir.absolutePath
+        )
+        lastRequestAt.set(System.currentTimeMillis())
+        val url = "http://$lanIp:$port/c/$sid/m"
+        Log.i(
+            TAG,
+            "cast misto Movy+SC: $url (offset=${"%.3f".format(offsetSec)}s, " +
+                "video=${movyVariantUrl.substringBefore('?').takeLast(48)})"
+        )
         return url
     }
 
@@ -221,6 +290,8 @@ object CastMediaProxy {
             val method = parts[0].uppercase()
             val path = parts[1]
             lastRequestAt.set(System.currentTimeMillis())
+            val isHead = method == "HEAD"
+            headOnly.set(isHead)
 
             // CORS preflight (il receiver/DMR può farlo prima del GET).
             if (method == "OPTIONS") {
@@ -232,7 +303,7 @@ object CastMediaProxy {
                 ), null)
                 return
             }
-            if (method != "GET") {
+            if (method != "GET" && !isHead) {
                 writeResponse(client, 405, "Method Not Allowed", corsHeaders(), null)
                 return
             }
@@ -240,10 +311,10 @@ object CastMediaProxy {
                 it.startsWith("Range:", ignoreCase = true)
             }?.substringAfter(':')?.trim()
 
-            val m = Regex("^/c/([A-Za-z0-9_\\-]+)/(m|u)/(.+)$").find(path)
+            val m = Regex("^/c/([A-Za-z0-9_\\-]+)/(m|u|a|h|f|v|s)(?:/(.*))?$").find(path)
             val sid = m?.groupValues?.get(1)
             val kind = m?.groupValues?.get(2)
-            val token = m?.groupValues?.get(3)
+            val token = m?.groupValues?.get(3) ?: ""
             val session = sid?.let { sessions[it] }
             if (session == null) {
                 Log.w(TAG, "richiesta con sid sconosciuto: $path")
@@ -251,7 +322,11 @@ object CastMediaProxy {
                 return
             }
             when (kind) {
-                "m" -> servePlaylist(client, sid ?: "", session, session.upstreamUrl, range)
+                "m" -> if (session.combined) {
+                    serveCombinedMaster(client, sid ?: "", session)
+                } else {
+                    servePlaylist(client, sid ?: "", session, session.upstreamUrl, range)
+                }
                 "u" -> {
                     val upstream = decodeUpstreamUrl(token ?: "")
                     if (upstream == null) {
@@ -260,11 +335,35 @@ object CastMediaProxy {
                     }
                     serveUpstream(client, sid ?: "", session, upstream, range)
                 }
+                "h" -> serveAudioInit(client)
+                "s" -> serveSilenceFrag(client, sid ?: "")
+                "v" -> {
+                    val rawToken = token.substringBefore('?')
+                    val dur = Regex("(?:^|[?&])d=([0-9.]+)").find(token)
+                        ?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+                    val startSec = Regex("(?:^|[?&])t=([0-9.]+)").find(token)
+                        ?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+                    val upstream = decodeUpstreamUrl(rawToken)
+                    if (upstream == null) {
+                        writeResponse(client, 400, "Bad Request", corsHeaders(), null)
+                        return
+                    }
+                    serveRemuxedVideoSegment(client, sid ?: "", session, upstream, dur, startSec)
+                }
+                "f" -> {
+                    val upstream = decodeUpstreamUrl(token ?: "")
+                    if (upstream == null) {
+                        writeResponse(client, 400, "Bad Request", corsHeaders(), null)
+                        return
+                    }
+                    serveShiftedAudioSegment(client, sid ?: "", session, upstream, range)
+                }
                 else -> writeResponse(client, 404, "Not Found", corsHeaders(), null)
             }
         } catch (t: Throwable) {
             Log.d(TAG, "connessione cast chiusa: ${t.message}")
         } finally {
+            headOnly.set(false)
             runCatching { client.close() }
         }
     }
@@ -285,15 +384,418 @@ object CastMediaProxy {
 
     private fun fetchUpstream(session: Session, url: String, range: String?): okhttp3.Response? {
         return runCatching {
-            val b = Request.Builder().url(url)
-                .header("User-Agent", DESKTOP_UA)
-                .header("Accept", "*/*")
-                .header("Referer", session.referer)
-            runCatching { CookieManager.getInstance().getCookie(URI(url).host) }
-                .getOrNull()?.takeIf { it.isNotBlank() }?.let { b.header("Cookie", it) }
-            range?.takeIf { it.isNotBlank() }?.let { b.header("Range", it) }
-            client.newCall(b.build()).execute()
+            // In sessione mista il video/segmenti Movy vogliono Referer
+            // racz.to; audio/segmenti SC restano con il referer del sito.
+            val movy = session.combined && !isScUrl(url)
+            fun build(u: String): Request {
+                val b = Request.Builder().url(u)
+                    .header("User-Agent", DESKTOP_UA)
+                    .header("Accept", "*/*")
+                if (movy) {
+                    b.header("Referer", "https://www.racz.to/")
+                    b.header("Origin", "https://www.racz.to")
+                } else {
+                    b.header("Referer", session.referer)
+                    b.header("Origin", session.referer.trimEnd('/'))
+                    runCatching { CookieManager.getInstance().getCookie(u) }
+                        .getOrNull()?.takeIf { it.isNotBlank() }?.let { b.header("Cookie", it) }
+                }
+                range?.takeIf { it.isNotBlank() }?.let { b.header("Range", it) }
+                return b.build()
+            }
+            if (VixEdgeFallback.isVixContentUrl(url)) {
+                VixEdgeFallback.executeWithFallback(client, url) { candidate -> build(candidate) }
+            } else {
+                client.newCall(build(url)).execute()
+            }
         }.onFailure { Log.w(TAG, "upstream fetch failed $url: ${it.message}") }.getOrNull()
+    }
+
+    private fun isScUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains("vixcloud") || u.contains("vix-content") || u.contains("streamingcommunity")
+    }
+
+    /** Master SC originale (struttura identica a quella che il receiver già
+     *  accetta) con la variante migliore sostituita dal video Movy. Le
+     *  MEDIA (audio ITA/ENG, sottotitoli) restano quelle di SC, riscritte
+     *  verso il proxy: la traccia audio viene poi traslata a parte. */
+    private fun serveCombinedMaster(client: Socket, sid: String, session: Session) {
+        val resp = fetchUpstream(session, session.upstreamUrl, null)
+        if (resp == null || !resp.isSuccessful) {
+            Log.w(TAG, "master SC per cast misto non servibile HTTP ${resp?.code ?: -1}")
+            writeResponse(client, 502, "Bad Gateway", corsHeaders(), null)
+            resp?.close()
+            return
+        }
+        resp.use { r ->
+            val original = String(r.body?.bytes() ?: ByteArray(0), Charsets.UTF_8)
+            val rewritten = rewritePlaylist(original, session.upstreamUrl, sid)
+            val lines = rewritten.lines()
+            // Trova tutti i blocchi #EXT-X-STREAM-INF + relativa URI.
+            data class V(val height: Int, val infIdx: Int, val uriIdx: Int)
+            val variants = ArrayList<V>()
+            var pendingInf = -1
+            var pendingHeight = 0
+            for ((i, line) in lines.withIndex()) {
+                if (line.startsWith("#EXT-X-STREAM-INF:")) {
+                    pendingInf = i
+                    pendingHeight = Regex("RESOLUTION=\\d+x(\\d+)").find(line)
+                        ?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                } else if (pendingInf >= 0 && line.isNotBlank() && !line.startsWith("#")) {
+                    variants.add(V(pendingHeight, pendingInf, i))
+                    pendingInf = -1
+                }
+            }
+            val best = variants.maxByOrNull { it.height }
+            val out = StringBuilder()
+            val skip = HashSet<Int>()
+            if (best != null) {
+                variants.forEach { if (it !== best) { skip.add(it.infIdx); skip.add(it.uriIdx) } }
+            }
+            for ((i, line) in lines.withIndex()) {
+                if (skip.contains(i)) continue
+                if (best != null && i == best.infIdx) {
+                    out.append(session.movyAttrLine).append('\n')
+                } else if (best != null && i == best.uriIdx) {
+                    out.append(localUrl(session.movyVariantUrl, sid)).append('\n')
+                } else out.append(line).append('\n')
+            }
+            val bytes = out.toString().toByteArray(Charsets.UTF_8)
+            writeResponse(
+                client, 200, "OK",
+                corsHeaders() + mapOf(
+                    "Content-Type" to "application/vnd.apple.mpegurl",
+                    "Cache-Control" to "no-store"
+                ),
+                bytes.inputStream(), bytes.size.toLong()
+            )
+        }
+    }
+
+    /** Playlist audio SC convertita in fMP4: rimuove la cifratura (il proxy
+     *  decifra e converte ogni segmento in moof+mdat), antepone l'init
+     *  `#EXT-X-MAP` e instrada i segmenti su /c/<sid>/f/... */
+    private fun serveAudioPlaylistShifted(
+        client: Socket, sid: String, session: Session, url: String, range: String?
+    ) {
+        val resp = fetchUpstream(session, url, range)
+        if (resp == null || !resp.isSuccessful) {
+            Log.w(TAG, "audio playlist non servibile HTTP ${resp?.code ?: -1}")
+            writeResponse(client, 502, "Bad Gateway", corsHeaders(), null)
+            resp?.close()
+            return
+        }
+        resp.use { r ->
+            val original = String(r.body?.bytes() ?: ByteArray(0), Charsets.UTF_8)
+            val base = runCatching { URI(url) }.getOrNull()
+            var keyUrl: String? = null
+            var iv: ByteArray? = null
+            var mediaSeq = 0L
+            for (raw in original.lines()) {
+                val line = raw.trim()
+                if (line.startsWith("#EXT-X-KEY:")) {
+                    val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.get(1)
+                    if (uri != null && base != null) {
+                        keyUrl = runCatching { base.resolve(uri).toString() }.getOrNull()
+                    }
+                    val ivHex = Regex("IV=0[xX]([0-9A-Fa-f]+)").find(line)?.groupValues?.get(1)
+                    if (ivHex != null) iv = hexToBytes(ivHex.padStart(32, '0').takeLast(32))
+                } else if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
+                    mediaSeq = line.substringAfter(':').trim().toLongOrNull() ?: 0L
+                }
+            }
+            val key = keyUrl?.let { kUrl ->
+                fetchUpstream(session, kUrl, null)?.use { kr -> kr.body?.bytes() }
+            }?.takeIf { it.size == 16 }
+            if (key == null) {
+                Log.w(TAG, "cast misto: chiave audio non disponibile, playlist originale")
+                val rewritten = rewritePlaylist(original, url, sid)
+                val out = rewritten.toByteArray(Charsets.UTF_8)
+                writeResponse(
+                    client, 200, "OK",
+                    corsHeaders() + mapOf(
+                        "Content-Type" to "application/vnd.apple.mpegurl",
+                        "Cache-Control" to "no-store"
+                    ),
+                    out.inputStream(), out.size.toLong()
+                )
+                return
+            }
+            var shiftSamples = (-session.offsetSec * 48000.0).toLong().coerceAtLeast(0L)
+            var silenceLine = ""
+            if (shiftSamples > 0) {
+                // Arrotonda al numero di frame AAC e genera un frammento di
+                // silenzio iniziale: l'audio deve partire da t=0, altrimenti
+                // il receiver resta in buffering.
+                val framesCount = ((shiftSamples + 1023) / 1024).toInt()
+                shiftSamples = framesCount.toLong() * 1024L
+                val frames = CastAudioFmp4.silenceFrames(framesCount)
+                val frag = if (frames != null) CastAudioFmp4.fragmentFromFrames(frames, 0L, 0) else null
+                if (frag != null) {
+                    silenceFrags[sid] = frag
+                    val dur = shiftSamples / 48000.0
+                    silenceLine = "#EXTINF:${"%.3f".format(dur)},\n" +
+                        "http://$lanIp:$port/c/$sid/s\n"
+                }
+            }
+            audioShifts[sid] = AudioShift(
+                key = key,
+                iv = iv ?: sequenceIv(mediaSeq),
+                shiftSamples = shiftSamples
+            )
+            audioSeq[sid] = java.util.concurrent.atomic.AtomicInteger(if (shiftSamples > 0) 1 else 0)
+            val out = StringBuilder()
+            out.append("#EXTM3U\n")
+            out.append("#EXT-X-VERSION:6\n")
+            out.append("#EXT-X-MAP:URI=\"http://$lanIp:$port/c/$sid/h\"\n")
+            var silencePending = silenceLine.isNotEmpty()
+            for (raw in original.lines()) {
+                val line = raw.trimEnd('\r')
+                when {
+                    line.startsWith("#EXTM3U") || line.startsWith("#EXT-X-VERSION:") ||
+                        line.startsWith("#EXT-X-MAP:") || line.startsWith("#EXT-X-KEY:") -> { }
+                    line.isBlank() -> out.append('\n')
+                    line.startsWith("#EXTINF:") -> {
+                        if (silencePending) { out.append(silenceLine); silencePending = false }
+                        out.append(line).append('\n')
+                    }
+                    line.startsWith("#") -> out.append(line).append('\n')
+                    else -> {
+                        val abs = base?.let { resolveUri(it, line) }
+                        out.append(if (abs != null) localAudioFmp4Url(abs, sid) else line).append('\n')
+                    }
+                }
+            }
+            val bytes = out.toString().toByteArray(Charsets.UTF_8)
+            writeResponse(
+                client, 200, "OK",
+                corsHeaders() + mapOf(
+                    "Content-Type" to "application/vnd.apple.mpegurl",
+                    "Cache-Control" to "no-store"
+                ),
+                bytes.inputStream(), bytes.size.toLong()
+            )
+        }
+    }
+
+    private fun serveSilenceFrag(client: Socket, sid: String) {
+        val bytes = silenceFrags[sid]
+        if (bytes == null) {
+            writeResponse(client, 404, "Not Found", corsHeaders(), null)
+            return
+        }
+        writeResponse(
+            client, 200, "OK",
+            corsHeaders() + mapOf(
+                "Content-Type" to "video/mp4",
+                "Accept-Ranges" to "bytes"
+            ),
+            bytes.inputStream(), bytes.size.toLong()
+        )
+    }
+
+    private fun serveAudioInit(client: Socket) {
+        val bytes = CastAudioFmp4.initSegment()
+        writeResponse(
+            client, 200, "OK",
+            corsHeaders() + mapOf(
+                "Content-Type" to "video/mp4",
+                "Accept-Ranges" to "bytes"
+            ),
+            bytes.inputStream(), bytes.size.toLong()
+        )
+    }
+
+    /** Segmento audio SC: decifrato AES-128 e convertito in fMP4 con
+     *  baseMediaDecodeTime traslato di -offset. */
+    private fun serveShiftedAudioSegment(
+        client: Socket, sid: String, session: Session, url: String, range: String?
+    ) {
+        val shift = audioShifts[sid]
+        if (shift == null) {
+            serveUpstream(client, sid, session, url, range)
+            return
+        }
+        val resp = fetchUpstream(session, url, null)
+        if (resp == null || !resp.isSuccessful) {
+            writeResponse(client, 502, "Bad Gateway", corsHeaders(), null)
+            resp?.close()
+            return
+        }
+        resp.use { r ->
+            val enc = r.body?.bytes() ?: ByteArray(0)
+            val plain = try {
+                val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    SecretKeySpec(shift.key, "AES"),
+                    IvParameterSpec(shift.iv)
+                )
+                cipher.doFinal(enc)
+            } catch (t: Throwable) {
+                Log.w(TAG, "decrypt segmento audio fallito: ${t.message}")
+                enc
+            }
+            val seq = audioSeq[sid]?.getAndIncrement() ?: 0
+            val frag = CastAudioFmp4.toFragment(plain, shift.shiftSamples, seq)
+            if (frag == null) {
+                Log.w(TAG, "conversione fMP4 audio fallita")
+                writeResponse(client, 500, "Internal Server Error", corsHeaders(), null)
+                return
+            }
+            writeResponse(
+                client, 200, "OK",
+                corsHeaders() + mapOf(
+                    "Content-Type" to "video/mp4",
+                    "Accept-Ranges" to "bytes"
+                ),
+                frag.inputStream(), frag.size.toLong()
+            )
+        }
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val out = ByteArray(hex.length / 2)
+        for (i in out.indices) {
+            out[i] = hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        return out
+    }
+
+    private fun sequenceIv(seq: Long): ByteArray {
+        val iv = ByteArray(16)
+        var s = seq
+        for (i in 15 downTo 8) {
+            iv[i] = (s and 0xff).toByte()
+            s = s ushr 8
+        }
+        return iv
+    }
+
+    private fun localAudioFmp4Url(absUrl: String, sid: String): String {
+        val b64 = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(absUrl.toByteArray(Charsets.UTF_8))
+        return "http://$lanIp:$port/c/$sid/f/$b64"
+    }
+
+    /** Playlist video Movy riscritta per il remux TS: via #EXT-X-MAP (l'init
+     *  viene tenuto per il remux) e segmenti su /c/<sid>/v/... con durata. */
+    private fun serveRemuxedVideoPlaylist(
+        client: Socket, sid: String, session: Session, url: String, range: String?
+    ) {
+        val resp = fetchUpstream(session, url, range)
+        if (resp == null || !resp.isSuccessful) {
+            Log.w(TAG, "video playlist Movy non servibile HTTP ${resp?.code ?: -1}")
+            writeResponse(client, 502, "Bad Gateway", corsHeaders(), null)
+            resp?.close()
+            return
+        }
+        resp.use { r ->
+            val original = String(r.body?.bytes() ?: ByteArray(0), Charsets.UTF_8)
+            val base = runCatching { URI(url) }.getOrNull()
+            var initUrl: String? = null
+            for (raw in original.lines()) {
+                val line = raw.trim()
+                if (line.startsWith("#EXT-X-MAP:")) {
+                    val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.get(1)
+                    if (uri != null && base != null) {
+                        initUrl = runCatching { base.resolve(uri).toString() }.getOrNull()
+                    }
+                }
+            }
+            val initBytes = initUrl?.let { iu ->
+                fetchUpstream(session, iu, null)?.use { ir -> ir.body?.bytes() }
+            }
+            if (initBytes == null || initBytes.isEmpty()) {
+                Log.w(TAG, "init video Movy non disponibile, playlist originale")
+                val rewritten = rewritePlaylist(original, url, sid)
+                val out = rewritten.toByteArray(Charsets.UTF_8)
+                writeResponse(
+                    client, 200, "OK",
+                    corsHeaders() + mapOf(
+                        "Content-Type" to "application/vnd.apple.mpegurl",
+                        "Cache-Control" to "no-store"
+                    ),
+                    out.inputStream(), out.size.toLong()
+                )
+                return
+            }
+            videoInits[sid] = initBytes
+            val out = StringBuilder()
+            var lastDur = "6.0"
+            var curStart = 0.0
+            for (raw in original.lines()) {
+                val line = raw.trimEnd('\r')
+                when {
+                    line.startsWith("#EXT-X-MAP:") -> { /* sostituito dal remux TS */ }
+                    line.startsWith("#EXT-X-VERSION:") -> out.append("#EXT-X-VERSION:3\n")
+                    line.startsWith("#EXTINF:") -> {
+                        lastDur = line.substringAfter(':').substringBefore(',').trim().ifBlank { "6.0" }
+                        out.append(line).append('\n')
+                    }
+                    line.isBlank() -> out.append('\n')
+                    line.startsWith("#") -> out.append(line).append('\n')
+                    else -> {
+                        val abs = base?.let { resolveUri(it, line) }
+                        out.append(
+                            if (abs != null) localVideoTsUrl(abs, sid, lastDur, "%.3f".format(curStart)) else line
+                        ).append('\n')
+                        curStart += lastDur.toDoubleOrNull() ?: 6.0
+                    }
+                }
+            }
+            val bytes = out.toString().toByteArray(Charsets.UTF_8)
+            writeResponse(
+                client, 200, "OK",
+                corsHeaders() + mapOf(
+                    "Content-Type" to "application/vnd.apple.mpegurl",
+                    "Cache-Control" to "no-store"
+                ),
+                bytes.inputStream(), bytes.size.toLong()
+            )
+        }
+    }
+
+    private fun localVideoTsUrl(absUrl: String, sid: String, dur: String, start: String): String {
+        val b64 = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(absUrl.toByteArray(Charsets.UTF_8))
+        return "http://$lanIp:$port/c/$sid/v/$b64?d=$dur&t=$start"
+    }
+
+    /** Segmento video Movy: fMP4 → MPEG-TS al volo. */
+    private fun serveRemuxedVideoSegment(
+        client: Socket, sid: String, session: Session, url: String, durationSec: Double, baseSec: Double
+    ) {
+        val init = videoInits[sid]
+        if (init == null) {
+            writeResponse(client, 502, "Bad Gateway", corsHeaders(), null)
+            return
+        }
+        val resp = fetchUpstream(session, url, null)
+        if (resp == null || !resp.isSuccessful) {
+            writeResponse(client, 502, "Bad Gateway", corsHeaders(), null)
+            resp?.close()
+            return
+        }
+        resp.use { r ->
+            val seg = r.body?.bytes() ?: ByteArray(0)
+            val cacheDir = session.cacheDir.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+            val ts = cacheDir?.let { CastVideoTsRemux.remux(it, init, seg, durationSec, baseSec) }
+            if (ts == null) {
+                Log.w(TAG, "remux video TS fallito (${seg.size} bytes)")
+                writeResponse(client, 500, "Internal Server Error", corsHeaders(), null)
+                return
+            }
+            writeResponse(
+                client, 200, "OK",
+                corsHeaders() + mapOf(
+                    "Content-Type" to "video/mp2t",
+                    "Accept-Ranges" to "bytes"
+                ),
+                ts.inputStream(), ts.size.toLong()
+            )
+        }
     }
 
     /** Serving di una playlist (master o variant): rewrite URI → proxy. */
@@ -330,6 +832,14 @@ object CastMediaProxy {
      *  Range). Se è una m3u8 passante (master referenziata direttamente)
      *  la riscrive come le altre. */
     private fun serveUpstream(client: Socket, sid: String, session: Session, url: String, range: String?) {
+        if (session.combined && url == session.audioPlaylistUrl) {
+            serveAudioPlaylistShifted(client, sid, session, url, range)
+            return
+        }
+        if (session.combined && url == session.movyVariantUrl) {
+            serveRemuxedVideoPlaylist(client, sid, session, url, range)
+            return
+        }
         val resp = fetchUpstream(session, url, range) ?: run {
             writeResponse(client, 502, "Bad Gateway", corsHeaders(), null)
             return
@@ -428,6 +938,7 @@ object CastMediaProxy {
         sb.append("\r\n")
         out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
         out.flush()
+        if (headOnly.get()) return
         if (body != null) {
             val buf = ByteArray(32 * 1024)
             body.use { ins ->

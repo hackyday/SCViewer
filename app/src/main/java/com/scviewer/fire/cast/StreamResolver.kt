@@ -5,7 +5,10 @@ import android.content.Context
 import android.util.Log
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.core.content.edit
 import com.scviewer.fire.data.SiteCatalog
 import com.scviewer.fire.web.SCWebViewClient
@@ -17,6 +20,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -62,12 +66,6 @@ object StreamResolver {
     /** TTL max della cache (il token master dura 60gg; sotto a 30gg si
      *  ri-risolve comunque per sicurezza). */
     private const val CACHE_TTL_MS = 30L * 24 * 60 * 60 * 1000
-
-    /** Cap per entry SENZA expiry (`expires<=0`): prima erano trattate come
-     *  "mai scadenza" e vivevano 30gg — se l'embed non espone params.expires
-     *  il token può essere di vita BREVE e la cache serviva un master morto
-     *  per un mese (download/cast falliti a loop). 10 minuti di cap. */
-    private const val NO_EXPIRY_TTL_MS = 10L * 60 * 1000
 
     /** Margine di sicurezza sull'expiry del token (10 min). */
     private const val EXPIRY_MARGIN_MS = 600_000L
@@ -127,13 +125,7 @@ object StreamResolver {
         val savedAt = entry.optLong("savedAt", 0L)
         val expiresSec = entry.optLong("expires", 0L)
         val byTtl = savedAt > 0 && now - savedAt < CACHE_TTL_MS
-        val byExpiry = if (expiresSec <= 0) {
-            // Nessuna expiry esposta dal bundle: cap corto (token potenzialmente
-            // breve — vedi NO_EXPIRY_TTL_MS), NON più "mai scadenza".
-            now - savedAt < NO_EXPIRY_TTL_MS
-        } else {
-            expiresSec * 1000 - EXPIRY_MARGIN_MS > now
-        }
+        val byExpiry = expiresSec <= 0 || expiresSec * 1000 - EXPIRY_MARGIN_MS > now
         return byTtl && byExpiry
     }
 
@@ -235,12 +227,18 @@ object StreamResolver {
             }
         Log.i(TAG, "embedSrc: ${embedSrc.substringBefore('&')}...")
 
-        // 3. WebView headless → window.masterPlaylist (token 60gg).
-        val master = extractMasterViaWebView(host, embedSrc, dom + "/")
-            ?: run {
-                Log.w(TAG, "resolve: window.masterPlaylist non comparsa in ${WEBVIEW_POLL_TIMEOUT_MS}ms")
-                return null
-            }
+        // 3. Embed → masterPlaylist (token 60gg). La master è server-rendered
+        //    nell'HTML dell'embed: si scarica via OkHttp (senza Sec-Fetch-*)
+        //    e si legge direttamente. Il WebView headless resta come fallback
+        //    per eventuali pagine che la generano solo via JS.
+        val master = withContext(Dispatchers.IO) {
+            fetchEmbedMaster(embedSrc, dom + "/", cookie)
+        } ?: extractMasterViaWebView(host, embedSrc, dom + "/")?.also {
+            Log.i(TAG, "masterPlaylist estratta via WebView headless")
+        } ?: run {
+            Log.w(TAG, "resolve: window.masterPlaylist non comparsa in ${WEBVIEW_POLL_TIMEOUT_MS}ms")
+            return null
+        }
         val base = buildMasterBase(master)
             ?: run {
                 Log.w(TAG, "resolve: masterPlaylist senza url/token: $master")
@@ -295,16 +293,67 @@ object StreamResolver {
     }
 
     /**
+     * Scarica il documento dell'embed con OkHttp (stessi cookie/UA/Referer
+     * del WebView ma senza Sec-Fetch-*: il server rifiuta con 403 le
+     * navigazioni top-level) e legge `masterPlaylist` dall'HTML
+     * server-rendered. Null se la pagina non la contiene (si prova il
+     * WebView come fallback).
+     */
+    private fun fetchEmbedMaster(embedSrc: String, referer: String, cookie: String?): JSONObject? {
+        return runCatching {
+            val b = Request.Builder().url(embedSrc)
+                .header("User-Agent", SCWebViewClient.DESKTOP_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "it-IT,it;q=0.9,en;q=0.8")
+                .header("Referer", referer)
+            cookie?.takeIf { it.isNotBlank() }?.let { b.header("Cookie", it) }
+            client.newCall(b.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "embed fetch HTTP ${resp.code}")
+                    return null
+                }
+                val html = resp.body?.string() ?: return null
+                parseMasterPlaylistHtml(html)
+            }
+        }.onFailure { Log.w(TAG, "embed fetch failed: ${it.message}") }.getOrNull()
+    }
+
+    /** GET testuale (master playlist) con lo stesso client di StreamResolver. */
+    fun fetchText(url: String, referer: String): String? = runCatching {
+        val b = Request.Builder().url(url)
+            .header("User-Agent", SCWebViewClient.DESKTOP_UA)
+            .header("Accept", "*/*")
+            .header("Referer", referer)
+        runCatching { CookieManager.getInstance().getCookie(url) }
+            .getOrNull()?.takeIf { it.isNotBlank() }?.let { b.header("Cookie", it) }
+        client.newCall(b.build()).execute().use { resp ->
+            if (!resp.isSuccessful) null else resp.body?.string()
+        }
+    }.onFailure { Log.w(TAG, "fetchText failed: ${it.message}") }.getOrNull()
+
+    /** Estrae url + params{token, expires} dal blocco JS `masterPlaylist = {…}`. */
+    internal fun parseMasterPlaylistHtml(html: String): JSONObject? {
+        val block = Regex("masterPlaylist\\s*=\\s*\\{", RegexOption.IGNORE_CASE)
+            .find(html)?.range?.last ?: return null
+        val tail = html.substring(block).take(1500)
+        val url = Regex("url\\s*:\\s*['\"](https?://[^'\"]+)['\"]").find(tail)
+            ?.groupValues?.get(1)?.takeIf { it.isNotBlank() } ?: return null
+        val token = Regex("['\"]?token['\"]?\\s*:\\s*['\"]([^'\"]*)['\"]").find(tail)
+            ?.groupValues?.get(1)
+        val expires = Regex("['\"]?expires['\"]?\\s*:\\s*['\"]([^'\"]*)['\"]").find(tail)
+            ?.groupValues?.get(1)
+        val params = JSONObject()
+        if (!token.isNullOrBlank()) params.put("token", token)
+        if (!expires.isNullOrBlank()) params.put("expires", expires)
+        return JSONObject().put("url", url).put("params", params)
+    }
+
+    /**
      * WebView headless (64dp, invisibile): carica l'embed vixcloud con il
      * Referer del sito e fa polling di window.masterPlaylist. La WebView è
      * creata dentro [host] (container dedicato del layout, INVISIBLE — il
      * layout/timer JS deve girare) e distrutta appena estratto il valore o
      * scaduto il timeout. SOLO thread Main.
-     *
-     * [host] può essere NULL (ri-risoluzione da background, DownloadManager):
-     * allora la WebView viene creata col context dell'app e MAI attachata —
-     * window.masterPlaylist è server-rendered inline nell'embed, quindi
-     * emerge comunque (e i timer JS girano anche senza window attaccato).
      */
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun extractMasterViaWebView(
@@ -312,10 +361,15 @@ object StreamResolver {
         embedSrc: String,
         referer: String
     ): JSONObject? = withContext(Dispatchers.Main) {
+        if (host == null) {
+            Log.w(TAG, "WebView headless: host assente (activity staccata)")
+            return@withContext null
+        }
+
         val startedAt = System.currentTimeMillis()
         var web: WebView? = null
         try {
-            web = WebView(host?.context ?: com.scviewer.fire.App.instance).apply {
+            web = WebView(host.context).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
@@ -324,15 +378,51 @@ object StreamResolver {
                 // l'embed vixcloud si comporta come nel player web.
                 settings.userAgentString = SCWebViewClient.DESKTOP_UA
             }
-            if (host != null) {
-                host.addView(
-                    web,
-                    ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                )
+            // Il main-frame dell'embed va servito via OkHttp: come top-level
+            // navigation Chromium manda Sec-Fetch-Dest: document e vixcloud
+            // risponde 403 (il documento non farebbe partire il player).
+            web.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    if (request == null || !request.isForMainFrame) return null
+                    val url = request.url.toString()
+                    if (!url.contains("vixcloud")) return null
+                    return runCatching {
+                        val b = Request.Builder().url(url)
+                            .header("User-Agent", SCWebViewClient.DESKTOP_UA)
+                            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                            .header("Accept-Language", "it-IT,it;q=0.9,en;q=0.8")
+                            .header("Referer", referer)
+                        runCatching { CookieManager.getInstance().getCookie(url) }
+                            .getOrNull()?.takeIf { it.isNotBlank() }?.let { b.header("Cookie", it) }
+                        var body = ByteArray(0)
+                        var code = 200
+                        var msg = "OK"
+                        var mime = "text/html"
+                        client.newCall(b.build()).execute().use { resp ->
+                            body = resp.body?.bytes() ?: ByteArray(0)
+                            code = resp.code
+                            msg = resp.message.ifBlank { if (resp.isSuccessful) "OK" else "Error" }
+                            val ct = resp.header("Content-Type")?.lowercase().orEmpty()
+                            mime = ct.substringBefore(';').trim().ifBlank { "text/html" }
+                        }
+                        WebResourceResponse(
+                            mime, "utf-8", code, msg,
+                            mapOf("Cache-Control" to "no-store"),
+                            ByteArrayInputStream(body)
+                        )
+                    }.getOrNull()
+                }
             }
+            host.addView(
+                web,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
             // Referer OBBLIGATORIO (403 senza) — stesso schema PlayerActivity.
             web.loadUrl(embedSrc, mapOf("Referer" to referer))
 
@@ -348,7 +438,7 @@ object StreamResolver {
             null
         } finally {
             // Smontaggio pulito: about:blank ferma media/JS pendenti, poi
-            // destroy (la WebView tiene il context dell'activity/app — mai leak).
+            // destroy (la WebView tiene il context dell'activity — mai leak).
             web?.let {
                 runCatching { it.loadUrl("about:blank") }
                 runCatching { (it.parent as? ViewGroup)?.removeView(it) }

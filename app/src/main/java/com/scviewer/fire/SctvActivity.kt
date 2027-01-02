@@ -196,11 +196,6 @@ class SctvActivity : AppCompatActivity() {
         // aggiornamento già trovato torna a ogni avvio, anche dopo un Cancel
         // nell'installer di sistema. Download/installer via UpdateManager.
         checkUpdates()
-        // Whats-new: al primo avvio di ogni nuova versione mostra la
-        // descrizione della release GitHub (gate su prefs, zero rete se
-        // già visto). Stesso file prefs di UpdateManager → nessun doppio
-        // popup passando fra le due interfacce.
-        com.scviewer.fire.work.ChangelogManager.maybeShow(this)
     }
 
     /** Check aggiornamento (proposta persistita + gate 12h interno solo per
@@ -357,24 +352,9 @@ class SctvActivity : AppCompatActivity() {
                     "started", "resumed" -> {
                         // Sessione attiva ma senza media: non aprire il remote.
                         // Il remote si apre solo dopo castPlay riuscito.
-                        // ANTI-RACE boot receiver custom: pusha PROATTIVAMENTE
-                        // il payload boot — il bootReady del receiver può
-                        // arrivare prima che il sender abbia registrato la
-                        // callback del namespace e venire perso (retry in
-                        // receiver.js = seconda ridondanza sullo stesso race).
-                        scope.launch { pushBootPayload() }
                     }
                     "ended" -> {
                         // Il telecomando si chiude da sé (listener proprio).
-                    }
-                    else -> {
-                        if (event.startsWith("failed:")) {
-                            android.widget.Toast.makeText(
-                                this,
-                                getString(R.string.cast_session_failed, event.substringAfter("failed:")),
-                                android.widget.Toast.LENGTH_LONG
-                            ).show()
-                        }
                     }
                 }
             }
@@ -508,14 +488,9 @@ class SctvActivity : AppCompatActivity() {
             pushError("Nessun dominio catalogo: inseriscilo nelle Impostazioni", req)
             return
         }
-        // D5: COMPLETED NON basta — se i file sono stati cancellati (pulizia
-        // storage) il short-circuit rendeva il bottone download muto per
-        // sempre ("riscarica" impossibile senza passare da elimina). Ora
-        // COMPLETED richiede anche il master locale ESISTENTE.
-        val completedId = DownloadEntry.idFor(titleId, season, episode)
-        val alreadyCompleted =
-            DownloadManager.find(completedId)?.status == DownloadEntry.STATUS_COMPLETED &&
-                DownloadManager.localMaster(completedId) != null
+        val alreadyCompleted = DownloadManager.find(
+            DownloadEntry.idFor(titleId, season, episode)
+        )?.status == DownloadEntry.STATUS_COMPLETED
 
         var epId = episodeId
         var epName = episodeTitle
@@ -568,22 +543,6 @@ class SctvActivity : AppCompatActivity() {
             return
         }
         val slug = detail?.optString("url")?.substringAfter("-$titleId-", "").orEmpty()
-        // D4 (Android 13+): senza POST_NOTIFICATIONS le notifiche di progresso
-        // del download sono silenziosamente no-op — l'utente non vedeva NIENTE
-        // e credeva che il download non partisse. Richiesta solo qui (quando
-        // serve davvero), prima dell'enqueue.
-        if (android.os.Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-            android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            runCatching {
-                androidx.core.app.ActivityCompat.requestPermissions(
-                    this,
-                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-                    4201
-                )
-            }
-        }
         DownloadManager.enqueue(
             DownloadManager.Request(
                 titleId = titleId,
@@ -994,7 +953,10 @@ class SctvActivity : AppCompatActivity() {
                     nextEpisodeNumber = nextEpisodeNumber,
                     profileId = currentProfileId,
                     startPositionSec = startPositionSec,
-                    lang = SettingsStore.getSctvAudioLang(this@SctvActivity)
+                    lang = SettingsStore.getSctvAudioLang(this@SctvActivity),
+                    tmdbId = item.optInt("tmdbId", 0),
+                    imdbId = item.optString("imdbId", ""),
+                    year = item.optInt("year", 0)
                 )
                 Log.i(TAG, "play titleId=$titleId → CAST (start=${startPositionSec}s, " +
                     "nextEp=$nextEpisodeId)")

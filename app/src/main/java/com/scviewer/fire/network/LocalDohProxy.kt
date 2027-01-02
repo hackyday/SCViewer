@@ -88,8 +88,12 @@ object LocalDohProxy {
     val dns: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val addrs = resolve(hostname)
-            if (addrs.isEmpty()) throw UnknownHostException("DoH: $hostname")
-            return addrs.toList()
+            if (addrs.isNotEmpty()) return addrs.toList()
+            // DoH momentaneamente non disponibile: meglio il DNS di sistema
+            // che un fallimento secco (es. API Movy, host non bloccati).
+            val sys = runCatching { InetAddress.getAllByName(hostname) }.getOrNull()
+            if (!sys.isNullOrEmpty()) return sys.toList()
+            throw UnknownHostException("DoH: $hostname")
         }
     }
 
