@@ -280,7 +280,8 @@ class SctvActivity : AppCompatActivity() {
                 }
             },
             onPlayDownload = { id, req -> scope.launch { jsPlayDownload(id, req) } },
-            isPhoneDevice = { isPhoneMode }
+            isPhoneDevice = { isPhoneMode },
+            onOpenFeedback = { runOnUiThread { com.scviewer.fire.ui.FeedbackDialog.show(this) } }
         )
         web.addJavascriptInterface(bridge, "AndroidJs")
         web.webChromeClient = WebChromeClient()

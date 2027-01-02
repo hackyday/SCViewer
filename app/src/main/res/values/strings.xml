@@ -89,6 +89,7 @@
     <string name="settings_speed_label">Velocità puntatore telecomando</string>
     <string name="settings_speed_value">Livello %d / 10</string>
     <string name="settings_hint">Usa Sinistra/Destra sul D-pad per regolare i cursori, poi conferma su Salva.</string>
+    <string name="settings_feedback_label">Segnala un problema o suggerisci una funzione</string>
     <string name="settings_save">Salva</string>
     <string name="settings_cancel">Annulla</string>
     <string name="settings_saved_toast">Impostazioni salvate</string>

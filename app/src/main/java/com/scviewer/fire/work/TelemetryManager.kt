@@ -142,6 +142,19 @@ object TelemetryManager {
         return true
     }
 
+    /** Segnalazione utente (problema o richiesta funzionalità) → PostHog. */
+    fun reportFeedback(context: Context, kind: String, message: String): Boolean {
+        if (BuildConfig.POSTHOG_API_KEY.isBlank()) return false
+        val text = message.trim().take(4000)
+        if (text.isBlank()) return false
+        val extra = JSONObject().apply {
+            put("feedback_type", if (kind == "feature" || kind == "idea") "feature" else "bug")
+            put("message", text)
+        }
+        sendEvent(context.applicationContext, "feedback_report", extra)
+        return true
+    }
+
     private fun sendEvent(
         context: Context,
         eventName: String,

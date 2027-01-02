@@ -312,6 +312,20 @@ class SettingsDialog(
             ).apply { topMargin = dp(18) })
         }
 
+        if (card != null && insertAt >= 0) {
+            val feedbackBtn = Button(context).apply {
+                text = context.getString(R.string.settings_feedback_label)
+                setBackgroundResource(R.drawable.bg_sctv_button_ghost)
+                isAllCaps = false
+                setTextColor(context.getColor(R.color.sctv_text_secondary))
+                setOnClickListener { FeedbackDialog.show(context) }
+            }
+            card.addView(feedbackBtn, insertAt, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(42)
+            ).apply { topMargin = dp(8) })
+        }
+
         findViewById<Button>(R.id.settingsCancel).setOnClickListener { dismiss() }
         findViewById<Button>(R.id.settingsSave).setOnClickListener {
             val modeChanged = uiMode != initialMode

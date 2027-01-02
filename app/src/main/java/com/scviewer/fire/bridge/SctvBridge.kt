@@ -81,7 +81,9 @@ class SctvBridge(
     /** Riproduci offline un download completato (OfflinePlayerActivity). */
     private val onPlayDownload: (id: String, req: Int) -> Unit,
     /** true su telefono (touch): i download sono disponibili solo lì. */
-    private val isPhoneDevice: () -> Boolean
+    private val isPhoneDevice: () -> Boolean,
+    /** Apre il dialog nativo di segnalazione (bug o idea) → PostHog. */
+    private val onOpenFeedback: () -> Unit
 ) {
 
     @JavascriptInterface
@@ -216,4 +218,10 @@ class SctvBridge(
     /** Form factor: su TV/fire stick i download sono disabilitati. */
     @JavascriptInterface
     fun isPhone(): Boolean = isPhoneDevice()
+
+    /** Apre il dialog "Segnala problema / Suggerisci funzione". */
+    @JavascriptInterface
+    fun openFeedback() {
+        onOpenFeedback()
+    }
 }
