@@ -117,12 +117,15 @@ dependencies {
     // OkHttp for domain fetching
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
-    // Riproduzione OFFLINE dei download (HLS locale). Il player dello stream
-    // live resta il WebView/JW; Media3 serve solo alla OfflinePlayerActivity.
+    // Riproduzione OFFLINE dei download (HLS locale) E player NATIVO delle
+    // smart TV (video Movy + audio ITA SC in un unico ExoPlayer). Il player
+    // WebView/JW resta solo su telefono.
     // 1.3.1 = ultima linea compatibile con compileSdk 34 + AGP 8.5.2.
     implementation("androidx.media3:media3-exoplayer:1.3.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.3.1")
     implementation("androidx.media3:media3-ui:1.3.1")
+    // DataSource HLS su OkHttp (stessa DNS DoH + cookie delle altre fetch).
+    implementation("androidx.media3:media3-datasource-okhttp:1.3.1")
 
     // WebViewCompat: addDocumentStartJavaScript runs the video agent in
     // EVERY frame — the player lives inside the vixcloud iframe, which

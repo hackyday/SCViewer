@@ -14,6 +14,7 @@ import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.util.Log
 import android.webkit.CookieManager
@@ -30,6 +31,13 @@ import android.widget.SeekBar
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import com.scviewer.fire.cast.DeviceProfile
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CoroutineScope
@@ -237,6 +245,29 @@ class PlayerActivity : Activity() {
     /** HistoryStore: una sola voce per riproduzione (al primo ready). */
     private var historyLogged = false
 
+    // -- PLAYER NATIVO TV (Media3) ----------------------------------------------
+    /** TRUE sul TV (non telefono) in direct mode: il player è ExoPlayer con
+     *  video Movy + audio ITA SC fusi in un solo clock (niente WebView, niente
+     *  hls.js, niente drift da rincorrere). Su telefono resta il WebView. */
+    private var nativeTv = false
+    private var exo: ExoPlayer? = null
+    private var exoView: PlayerView? = null
+    private var exoReadySent = false
+
+    /** Tick del player nativo: posizione → onDirectTime (barra, resume,
+     *  skip intro, next card, salvataggio progresso). */
+    private val exoTick = object : Runnable {
+        override fun run() {
+            val p = exo
+            if (p == null) return
+            val durMs = p.duration
+            if (durMs != C.TIME_UNSET && durMs > 0) {
+                onDirectTime((p.currentPosition / 1000L).toInt(), (durMs / 1000L).toInt())
+            }
+            handler.postDelayed(this, 500L)
+        }
+    }
+
     // -- SCRUB MODE (direct): scrub della timeline coi tasti media -------------
     /** TRUE mentre l'utente sta sistemando la posizione sulla timeline (REW/
      *  FFWD tenuti): video in pausa, preview del target senza seek HLS. In
@@ -358,6 +389,10 @@ class PlayerActivity : Activity() {
         // -- PLAYER V2: extras della modalità direct ---------------------------
         embedUrl = intent.getStringExtra("embedUrl") ?: ""
         directEmbed = embedUrl.isNotBlank()
+        // PLAYER NATIVO: sulle TV (non telefono) il direct-embed va con
+        // Media3/ExoPlayer — un solo player per video Movy + audio ITA SC.
+        // Il telefono resta sul WebView/hls.js.
+        nativeTv = directEmbed && !isPhoneMode
         // Le capability FHD valgono per l'embed di questa sessione: si
         // rileggono dal documento in interceptEmbedDocument.
         HlsRewriter.embedCanPlayFhd = null
@@ -722,11 +757,16 @@ class PlayerActivity : Activity() {
             // In legacy resta GONE — flusso legacy invariato.
             muteBtn.visibility = View.VISIBLE
             updateMuteLabel()
-            // V2: l'embed vixcloud È il main frame. NESSUN two-stage — la
-            // risoluzione (token monouso ~10s) è già stata fatta da
-            // SctvActivity subito prima del lancio. Il Referer è OBBLIGATORIO
-            // (verificato: 403 senza).
-            web.loadUrl(embedUrl, mapOf("Referer" to DomainHome().trimEnd('/') + "/"))
+            if (nativeTv) {
+                // TV: player nativo Media3, il WebView non carica nulla.
+                startNativeTvPlayback()
+            } else {
+                // V2: l'embed vixcloud È il main frame. NESSUN two-stage — la
+                // risoluzione (token monouso ~10s) è già stata fatta da
+                // SctvActivity subito prima del lancio. Il Referer è
+                // OBBLIGATORIO (verificato: 403 senza).
+                web.loadUrl(embedUrl, mapOf("Referer" to DomainHome().trimEnd('/') + "/"))
+            }
         } else {
             // Carico prima la HOME del sito: stabilisce cookie/sessione JS —
             // la watch page a cookie freddi viene rimandata alla pagina titolo.
@@ -899,6 +939,17 @@ class PlayerActivity : Activity() {
      *  l'indice 0 è "Off") — con la voce corrente evidenziata. NESSUN
      *  reload: applicazione immediata sul player già in riproduzione. */
     private fun showLiveLanguageDialog() {
+        if (nativeTv) {
+            val snap = nativeSnapshot()
+            if (snap == null) {
+                AlertDialog.Builder(this, R.style.SCOverlay)
+                    .setTitle("Lingua")
+                    .setMessage("Player non pronto: riprova tra qualche istante.")
+                    .setPositiveButton("Ok", null)
+                    .show()
+            } else buildLiveLanguageDialog(snap).show()
+            return
+        }
         web.evaluateJavascript(
             "try{window.__sctvPlayer?__sctvPlayer.snapshot():null}catch(e){null}"
         ) { raw ->
@@ -1243,9 +1294,176 @@ class PlayerActivity : Activity() {
      *  Silenziosamente no-op se il bridge non è ancora pronto (pagina in
      *  caricamento o player non ancora creato). */
     private fun directCall(call: String) {
+        val p = exo
+        if (p != null) {
+            nativeCall(p, call)
+            return
+        }
         web.evaluateJavascript(
             "try{window.__sctvPlayer&&__sctvPlayer.$call}catch(e){}", null
         )
+    }
+
+    // -- PLAYER NATIVO TV (Media3/ExoPlayer) ------------------------------------
+
+    /** Stessa sintassi di __sctvPlayer (i bottoni ed i tasti media non
+     *  cambiano), eseguita su ExoPlayer. */
+    private fun nativeCall(p: ExoPlayer, call: String) {
+        when {
+            call == "play()" -> p.play()
+            call == "pause()" -> p.pause()
+            call.startsWith("seek(") -> {
+                val sec = call.removePrefix("seek(").substringBefore(")").toIntOrNull() ?: return
+                p.seekTo(sec.coerceAtLeast(0) * 1000L)
+            }
+            call.startsWith("setMute(") -> p.volume = if (call.contains("true")) 0f else 1f
+            call.startsWith("setRate(") -> {
+                val r = call.removePrefix("setRate(").substringBefore(")").toFloatOrNull() ?: return
+                p.setPlaybackSpeed(r)
+            }
+            else -> Log.i("Player", "nativeCall ignorata: $call")
+        }
+    }
+
+    /** Risolve la master SC dall'embedUrl già in mano a SctvActivity e avvia
+     *  il player nativo (video Movy + audio ITA SC, o master SC se l'offset
+     *  non è verificato). Fallimento → si torna al WebView. */
+    private fun startNativeTvPlayback() {
+        directMuted = false
+        updateMuteLabel()
+        scope.launch {
+            val domain = DomainHome()
+            val host = web.parent as? ViewGroup
+            val masterUrl = com.scviewer.fire.cast.StreamResolver.resolveMasterFromEmbed(
+                this@PlayerActivity, host, embedUrl, domain, currentLang
+            )
+            if (masterUrl.isNullOrBlank()) {
+                Log.w("Player", "TV nativo: master SC non risolta → fallback WebView")
+                fallbackToWebEmbed()
+                return@launch
+            }
+            val masterText = withContext(Dispatchers.IO) {
+                com.scviewer.fire.cast.StreamResolver.fetchText(masterUrl, domain)
+            }.orEmpty()
+            val res = withContext(Dispatchers.IO) {
+                com.scviewer.fire.player.TvNativeMedia.build(
+                    masterUrl, masterText, domain,
+                    HlsRewriter.movyRequest, HlsRewriter.syncKey, HlsRewriter.maxHeightOverride
+                )
+            }
+            attachNativePlayer(res)
+            // Offset non ancora noto: si ascolta lo stream SC e in background
+            // si misura l'offset (prime ~34s delle due tracce). Se la misura
+            // riesce si passa subito a Movy 1080p + audio ITA.
+            val probe = res.probe
+            if (probe != null && HlsRewriter.syncKey.isNotBlank()) {
+                scope.launch {
+                    val off = withContext(Dispatchers.IO) {
+                        com.scviewer.fire.player.TvNativeMedia.measureOffset(probe, cacheDir, domain)
+                    }
+                    if (off == null) return@launch
+                    com.scviewer.fire.network.SyncOffsetStore.put(HlsRewriter.syncKey, off)
+                    Log.i("Player", "TV nativo: offset misurato ${"%.3f".format(off)}s → Movy ${probe.movyHeight}p")
+                    val merged = withContext(Dispatchers.IO) {
+                        com.scviewer.fire.player.TvNativeMedia.build(
+                            masterUrl, masterText, domain,
+                            HlsRewriter.movyRequest, HlsRewriter.syncKey, HlsRewriter.maxHeightOverride
+                        )
+                    }
+                    if (merged.mode == "movy+sc") switchNativeSource(merged, off)
+                }
+            }
+        }
+    }
+
+    /** Passa al sorgente fuso (Movy+SC) mantenendo la posizione corrente:
+     *  i due timeline differiscono per l'offset (SC_time = Movy_time + off). */
+    private fun switchNativeSource(res: com.scviewer.fire.player.TvNativeMedia.Result, offsetSec: Double) {
+        val p = exo ?: return
+        if (isFinishing || isDestroyed) return
+        val wasPlaying = p.isPlaying
+        val target = (p.currentPosition - (offsetSec * 1000).toLong()).coerceAtLeast(0L)
+        p.setMediaSource(res.source)
+        p.seekTo(target)
+        p.prepare()
+        p.playWhenReady = wasPlaying
+        activeSyncOffsetSec = res.offsetSec
+        activeSyncOffsetSource = "calculated"
+        Log.i("Player", "TV nativo: switch a Movy ${res.height}p @ ${target / 1000}s")
+    }
+
+    private fun fallbackToWebEmbed() {
+        nativeTv = false
+        web.loadUrl(embedUrl, mapOf("Referer" to DomainHome().trimEnd('/') + "/"))
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun attachNativePlayer(res: com.scviewer.fire.player.TvNativeMedia.Result) {
+        if (isFinishing || isDestroyed) return
+        val root = web.parent as? ViewGroup ?: return
+        val pv = PlayerView(this).apply {
+            useController = false
+            setShutterBackgroundColor(android.graphics.Color.BLACK)
+            setBackgroundColor(android.graphics.Color.BLACK)
+        }
+        root.addView(
+            pv, 1,
+            android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        exoView = pv
+        val p = ExoPlayer.Builder(this).build()
+        exo = p
+        pv.player = p
+        p.volume = if (directMuted) 0f else 1f
+        p.setMediaSource(res.source)
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY && !exoReadySent) {
+                    exoReadySent = true
+                    emitNativeEvent(
+                        JSONObject().put("t", "ready").put(
+                            "snapshot",
+                            JSONObject().put("state", "playing").put("mute", directMuted)
+                        )
+                    )
+                } else if (state == Player.STATE_ENDED) {
+                    emitNativeEvent(JSONObject().put("t", "complete"))
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+                updatePlayIcon()
+                emitNativeEvent(
+                    JSONObject().put("t", "state")
+                        .put("state", if (isPlaying) "playing" else "paused")
+                        .put("mute", directMuted)
+                )
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Log.w("Player", "TV nativo: errore ${error.errorCodeName}: ${error.message}")
+                emitNativeEvent(JSONObject().put("t", "error").put("msg", error.message ?: ""))
+            }
+        })
+        p.prepare()
+        p.playWhenReady = true
+        handler.postDelayed(exoTick, 500L)
+    }
+
+    private fun emitNativeEvent(ev: JSONObject) {
+        onPlayerEvent(ev.toString())
+    }
+
+    /** Snapshot minimo per il dialog LINGUA in modalità nativa (traccia unica
+     *  ITA; nessun sottotitolo). */
+    private fun nativeSnapshot(): JSONObject? {
+        if (exo == null) return null
+        val audio = JSONArray().put(JSONObject().put("label", "Italiano"))
+        return JSONObject().put("audio", audio).put("audioIx", 0)
+            .put("cc", JSONArray()).put("ccIx", 0)
     }
 
     // -- Eventi del bridge JW (PLAYER V2, direct mode) ---------------------------
@@ -1727,6 +1945,7 @@ class PlayerActivity : Activity() {
 
     override fun onStop() {
         // Niente audio in background dopo HOME o cambio app.
+        exo?.pause()
         if (::web.isInitialized) {
             if (::jsBridge.isInitialized) jsBridge.requestPause()
             web.evaluateJavascript(
@@ -1739,6 +1958,8 @@ class PlayerActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        exo?.release()
+        exo = null
         HlsRewriter.movyRequest = null
         HlsRewriter.embedCanPlayFhd = null
         HlsRewriter.scAudioUrl = null

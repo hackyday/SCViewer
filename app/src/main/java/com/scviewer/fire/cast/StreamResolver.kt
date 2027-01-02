@@ -270,6 +270,43 @@ object StreamResolver {
         return finalUrl
     }
 
+    /**
+     * Da un embed vixcloud già risolto (src presente in `embedUrl`, token
+     * monouso ~10s) → URL master finale (token + lang + h=1 se il probe
+     * passa). Salta la catena watch→wrapper→iframe: la usa il player
+     * NATIVO delle TV, che parte dall'embedUrl già in mano a PlayerActivity.
+     * La WebView headless resta il fallback se l'HTML dell'embed non espone
+     * `masterPlaylist` lato server.
+     */
+    suspend fun resolveMasterFromEmbed(
+        context: Context,
+        host: ViewGroup?,
+        embedUrl: String,
+        domain: String,
+        lang: String
+    ): String? {
+        val dom = domain.trimEnd('/')
+        val cookie = withContext(Dispatchers.IO) {
+            runCatching { CookieManager.getInstance().getCookie(dom) }.getOrNull()
+        }
+        val master = withContext(Dispatchers.IO) {
+            fetchEmbedMaster(embedUrl, "$dom/", cookie)
+        } ?: extractMasterViaWebView(host, embedUrl, "$dom/")?.also {
+            Log.i(TAG, "masterPlaylist estratta via WebView headless")
+        } ?: run {
+            Log.w(TAG, "resolveMasterFromEmbed: masterPlaylist assente")
+            return null
+        }
+        val base = buildMasterBase(master) ?: run {
+            Log.w(TAG, "resolveMasterFromEmbed: masterPlaylist senza url/token: $master")
+            return null
+        }
+        val h1ok = APPEND_H1 && probeH1(base)
+        val url = decorate(base, lang, h1ok)
+        Log.i(TAG, "master da embed pronta (h1=$h1ok, lang=$lang)")
+        return url
+    }
+
     /** GET del wrapper /it/iframe con Referer+UA desktop+cookie, estrazione
      *  dell'src dell'iframe vixcloud (stesso pattern di PlayerActivity). */
     private fun fetchWrapperVixSrc(wrapperUrl: String, domain: String, cookie: String?): String? {
